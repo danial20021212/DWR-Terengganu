@@ -57,6 +57,7 @@ class Report {
     required this.location,
     required this.status,
     required this.updatedAt,
+    this.userId,
   });
 
   final String id;
@@ -70,7 +71,22 @@ class Report {
   final ReportStatus status;
   final DateTime updatedAt;
 
+  /// Id of the user who owns the report. Null only for reports made before
+  /// sign-in existed; they go to the first user who signs in.
+  final int? userId;
+
   bool get isDraft => status == ReportStatus.draft;
+
+  Report withUserId(int userId) => Report(
+        id: id,
+        title: title,
+        description: description,
+        photos: photos,
+        location: location,
+        status: status,
+        updatedAt: updatedAt,
+        userId: userId,
+      );
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -80,6 +96,7 @@ class Report {
         'location': location?.toJson(),
         'status': status.name,
         'updatedAt': updatedAt.toIso8601String(),
+        'userId': userId,
       };
 
   factory Report.fromJson(Map<String, dynamic> json) => Report(
@@ -92,5 +109,6 @@ class Report {
             : ReportLocation.fromJson(json['location'] as Map<String, dynamic>),
         status: ReportStatus.values.byName(json['status'] as String),
         updatedAt: DateTime.parse(json['updatedAt'] as String),
+        userId: (json['userId'] as num?)?.toInt(),
       );
 }

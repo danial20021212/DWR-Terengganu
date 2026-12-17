@@ -68,6 +68,8 @@
 	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Your location is saved with each site report so the office knows exactly where the work or issue is.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>The app connects to the PRIMS server on your local network to sign you in.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>The camera is used to take photos of the site for your report.</string>
 </dict>

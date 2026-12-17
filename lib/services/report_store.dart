@@ -25,7 +25,31 @@ class ReportStore {
 
   // ---------- Reports ----------
 
-  Future<List<Report>> loadReports() async {
+  // All users' reports are kept in one list; each page sees only its own.
+
+  /// The reports of one user.
+  Future<List<Report>> loadReports(int userId) async =>
+      (await _loadAll()).where((r) => r.userId == userId).toList();
+
+  /// Adds the report, or replaces the one with the same id.
+  Future<void> saveReport(Report report) async {
+    final all = await _loadAll()
+      ..removeWhere((r) => r.id == report.id)
+      ..insert(0, report);
+    await _saveAll(all);
+  }
+
+  /// Gives reports that have no owner (made before sign-in existed) to
+  /// [userId]. Called on each sign-in, so the first person to sign in gets them.
+  Future<void> claimUnownedReports(int userId) async {
+    final all = await _loadAll();
+    if (!all.any((r) => r.userId == null)) return;
+    await _saveAll([
+      for (final r in all) r.userId == null ? r.withUserId(userId) : r,
+    ]);
+  }
+
+  Future<List<Report>> _loadAll() async {
     final raw = await _prefs.getString(_reportsKey);
     if (raw == null) return [];
     final list = jsonDecode(raw) as List;
@@ -34,7 +58,7 @@ class ReportStore {
         .toList();
   }
 
-  Future<void> saveReports(List<Report> reports) async {
+  Future<void> _saveAll(List<Report> reports) async {
     final raw = jsonEncode(reports.map((r) => r.toJson()).toList());
     await _prefs.setString(_reportsKey, raw);
   }

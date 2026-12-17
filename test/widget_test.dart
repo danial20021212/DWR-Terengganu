@@ -19,6 +19,7 @@ void main() {
       ),
       status: ReportStatus.draft,
       updatedAt: DateTime(2026, 12, 16, 10, 5),
+      userId: 7,
     );
 
     final copy = Report.fromJson(
@@ -30,6 +31,7 @@ void main() {
     expect(copy.location!.source, LocationSource.pin);
     expect(copy.location!.accuracy, isNull);
     expect(copy.isDraft, isTrue);
+    expect(copy.userId, 7);
   });
 
   test('Draft without location is allowed in JSON', () {
@@ -43,5 +45,8 @@ void main() {
       'updatedAt': '2026-12-16T10:00:00.000',
     });
     expect(copy.location, isNull);
+    // Saved before sign-in existed: no owner yet.
+    expect(copy.userId, isNull);
+    expect(copy.withUserId(3).userId, 3);
   });
 }

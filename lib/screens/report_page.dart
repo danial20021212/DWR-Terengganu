@@ -6,21 +6,29 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../models/app_user.dart';
 import '../models/report.dart';
+import '../services/auth_service.dart';
 import '../services/location_service.dart';
 import '../services/report_store.dart';
 import '../widgets/location_box.dart';
 import '../widgets/location_map.dart';
 import '../widgets/report_tile.dart';
+import 'login_page.dart';
 
-/// The app's only page: the report form on top, saved reports below.
+/// The main page: the report form on top, the signed-in user's saved reports
+/// below.
 class ReportPage extends StatefulWidget {
   const ReportPage({
     super.key,
+    required this.user,
+    required this.auth,
     required this.store,
     required this.locationService,
   });
 
+  final AppUser user;
+  final AuthService auth;
   final ReportStore store;
   final LocationService locationService;
 
@@ -69,7 +77,7 @@ class _ReportPageState extends State<ReportPage> {
   }
 
   Future<void> _start() async {
-    final reports = await _store.loadReports();
+    final reports = await _store.loadReports(widget.user.id);
     if (!mounted) return;
     setState(() {
       _reports = reports..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
@@ -98,6 +106,7 @@ class _ReportPageState extends State<ReportPage> {
         location: _location,
         status: status,
         updatedAt: DateTime.now(),
+        userId: widget.user.id,
       );
 
   /// Puts [report] into the form, or clears the form when null.
@@ -186,7 +195,11 @@ class _ReportPageState extends State<ReportPage> {
   /// Android only: if the app was killed while the camera was open, bring back
   /// the form and the photo that was taken.
   Future<void> _recoverAfterCamera() async {
-    final pendingForm = await _store.loadPendingForm();
+    var pendingForm = await _store.loadPendingForm();
+    // A form left open by another account is not shown to this one.
+    if (pendingForm?.userId != null && pendingForm!.userId != widget.user.id) {
+      pendingForm = null;
+    }
     final recovered = <String>[];
     if (Platform.isAndroid) {
       try {
@@ -359,10 +372,37 @@ class _ReportPageState extends State<ReportPage> {
   }
 
   Future<void> _saveReport(Report report) async {
+    await _store.saveReport(report);
     final list = _reports.where((r) => r.id != report.id).toList()
       ..insert(0, report);
-    await _store.saveReports(list);
     if (mounted) setState(() => _reports = list);
+  }
+
+  // ===================== Account =====================
+
+  Future<void> _logout() async {
+    final unsaved = _hasUnsavedChanges
+        ? 'The current report has unsaved changes. They will be lost.\n\n'
+        : '';
+    final ok = await _confirm(
+      'Log out?',
+      '${unsaved}Your saved reports stay on this phone and come back when '
+          'you sign in again. Signing in needs an internet connection.',
+      'Log out',
+    );
+    if (!ok) return;
+    _cancelLocationRequest();
+    await widget.auth.signOut();
+  }
+
+  void _signInAgain() {
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            LoginPage(auth: widget.auth, lockedEmail: widget.user.email),
+      ),
+    );
   }
 
   // ===================== Dialogs =====================
@@ -449,28 +489,57 @@ class _ReportPageState extends State<ReportPage> {
         if (await _confirmDiscard()) SystemNavigator.pop();
       },
       child: Scaffold(
-        appBar: AppBar(title: const Text('Site Report')),
+        appBar: AppBar(
+          title: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Site Report'),
+              Text(
+                widget.user.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
+          actions: [
+            TextButton.icon(
+              onPressed: _cameraOpen ? null : _logout,
+              icon: const Icon(Icons.logout),
+              label: const Text('Logout'),
+            ),
+          ],
+        ),
         body: _loading
             ? const Center(child: CircularProgressIndicator())
-            // AppBar covers the top; SafeArea keeps content clear of the
-            // home indicator and side notches.
-            : SafeArea(
-                top: false,
-                child: CustomScrollView(
-                  controller: _scroll,
-                  keyboardDismissBehavior:
-                      ScrollViewKeyboardDismissBehavior.onDrag,
-                  slivers: [
-                    SliverPadding(
-                      padding: const EdgeInsets.all(16),
-                      sliver: SliverToBoxAdapter(child: _buildForm()),
+            : Column(
+                children: [
+                  if (widget.auth.sessionExpired)
+                    _SessionExpiredBanner(onSignIn: _signInAgain),
+                  // AppBar covers the top; SafeArea keeps content clear of
+                  // the home indicator and side notches.
+                  Expanded(
+                    child: SafeArea(
+                      top: false,
+                      child: CustomScrollView(
+                        controller: _scroll,
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        slivers: [
+                          SliverPadding(
+                            padding: const EdgeInsets.all(16),
+                            sliver: SliverToBoxAdapter(child: _buildForm()),
+                          ),
+                          SliverPadding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                            sliver: _buildReportList(),
+                          ),
+                        ],
+                      ),
                     ),
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                      sliver: _buildReportList(),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
       ),
     );
@@ -646,6 +715,41 @@ class _ReportPageState extends State<ReportPage> {
           onTap: () => _openReport(report),
         );
       },
+    );
+  }
+}
+
+/// Shown when the server rejected the saved token. The user keeps working
+/// offline; signing in again is only needed to upload.
+class _SessionExpiredBanner extends StatelessWidget {
+  const _SessionExpiredBanner({required this.onSignIn});
+  final VoidCallback onSignIn;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: colors.errorContainer,
+      child: SafeArea(
+        top: false,
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+          child: Row(
+            children: [
+              Icon(Icons.lock_clock, color: colors.onErrorContainer),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Session expired, sign in again to upload',
+                  style: TextStyle(color: colors.onErrorContainer),
+                ),
+              ),
+              TextButton(onPressed: onSignIn, child: const Text('Sign in')),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
