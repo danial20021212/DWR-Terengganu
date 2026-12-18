@@ -41,6 +41,7 @@ class ReportTile extends StatelessWidget {
             ),
             if (missingLocation)
               Text('Location missing', style: TextStyle(color: colors.error)),
+            if (!report.isDraft) UploadStatus(report: report, maxLines: 2),
           ],
         ),
         trailing: _StatusLabel(isDraft: report.isDraft),
@@ -65,6 +66,55 @@ class _StatusLabel extends StatelessWidget {
       child: Text(
         isDraft ? 'Draft' : 'Submitted',
         style: TextStyle(color: color, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+}
+
+/// Whether a submitted report is on the server yet.
+class UploadStatus extends StatelessWidget {
+  const UploadStatus({super.key, required this.report, this.maxLines});
+
+  final Report report;
+
+  /// Null shows the whole message (e.g. the server's reason for refusing).
+  final int? maxLines;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final uploadedAt = report.uploadedAt;
+    final error = report.uploadError;
+    final (icon, color, text) = uploadedAt != null
+        ? (
+            Icons.cloud_done,
+            Colors.green.shade700,
+            'Uploaded ${formatDateTime(uploadedAt)}',
+          )
+        : error != null
+            ? (Icons.error_outline, colors.error, 'Upload failed: $error')
+            : (
+                Icons.cloud_upload_outlined,
+                colors.onSurfaceVariant,
+                'Waiting to upload',
+              );
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(color: color),
+              maxLines: maxLines,
+              overflow: maxLines == null ? null : TextOverflow.ellipsis,
+            ),
+          ),
+        ],
       ),
     );
   }

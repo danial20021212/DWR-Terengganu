@@ -26,7 +26,18 @@ class AuthService extends ChangeNotifier {
   DateTime? _lastChecked;
 
   AppUser? get user => _session?.user;
+  String? get token => _session?.token;
   bool get sessionExpired => _session?.expired ?? false;
+
+  /// Called when the server refused [token] during an upload (401).
+  /// The user stays signed in and keeps working offline. Ignored when that
+  /// token is no longer the current one (signed out or in again meanwhile).
+  Future<void> markSessionExpired(String token) async {
+    final session = _session;
+    if (session == null || session.expired || session.token != token) return;
+    await _replace(
+        Session(token: session.token, user: session.user, expired: true));
+  }
 
   /// Reads the saved session from the device. No network needed.
   Future<void> load() async {

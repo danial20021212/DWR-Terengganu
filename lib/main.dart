@@ -3,10 +3,13 @@ import 'package:flutter/material.dart';
 import 'config/api_config.dart';
 import 'screens/login_page.dart';
 import 'screens/report_page.dart';
+import 'services/api_client.dart';
 import 'services/auth_api.dart';
 import 'services/auth_service.dart';
 import 'services/location_service.dart';
+import 'services/report_api.dart';
 import 'services/report_store.dart';
+import 'services/report_uploader.dart';
 import 'services/session_store.dart';
 
 Future<void> main() async {
@@ -24,9 +27,15 @@ Future<void> main() async {
   // Only reads the device, so a signed-in user gets in even offline.
   await auth.load();
 
+  final uploader = ReportUploader(
+    api: ReportApi(ApiClient(config: ApiConfig.current)),
+    store: store,
+  );
+
   runApp(SiteReportApp(
     auth: auth,
     store: store,
+    uploader: uploader,
     locationService: LocationService(),
   ));
 }
@@ -36,11 +45,13 @@ class SiteReportApp extends StatefulWidget {
     super.key,
     required this.auth,
     required this.store,
+    required this.uploader,
     required this.locationService,
   });
 
   final AuthService auth;
   final ReportStore store;
+  final ReportUploader uploader;
   final LocationService locationService;
 
   @override
@@ -91,6 +102,7 @@ class _SiteReportAppState extends State<SiteReportApp>
             user: user,
             auth: widget.auth,
             store: widget.store,
+            uploader: widget.uploader,
             locationService: widget.locationService,
           );
         },

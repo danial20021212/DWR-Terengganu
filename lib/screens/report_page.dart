@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,6 +12,7 @@ import '../models/report.dart';
 import '../services/auth_service.dart';
 import '../services/location_service.dart';
 import '../services/report_store.dart';
+import '../services/report_uploader.dart';
 import '../widgets/location_box.dart';
 import '../widgets/location_map.dart';
 import '../widgets/report_tile.dart';
@@ -24,19 +26,22 @@ class ReportPage extends StatefulWidget {
     required this.user,
     required this.auth,
     required this.store,
+    required this.uploader,
     required this.locationService,
   });
 
   final AppUser user;
   final AuthService auth;
   final ReportStore store;
+  final ReportUploader uploader;
   final LocationService locationService;
 
   @override
   State<ReportPage> createState() => _ReportPageState();
 }
 
-class _ReportPageState extends State<ReportPage> {
+class _ReportPageState extends State<ReportPage>
+    with WidgetsBindingObserver {
   final _picker = ImagePicker();
   final _scroll = ScrollController();
   final _titleCtrl = TextEditingController();
@@ -59,17 +64,30 @@ class _ReportPageState extends State<ReportPage> {
   int _locationRequest = 0; // increased to ignore an old, unfinished request
   bool _cameraOpen = false;
 
+  // ----- Uploading submitted reports -----
+  bool _uploading = false;
+  Timer? _retryTimer;
+
   ReportStore get _store => widget.store;
   LocationService get _gps => widget.locationService;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.auth.addListener(_onAuthChanged);
+    // Reports waiting to upload are tried again every 2 minutes, so they go
+    // up soon after the phone gets a connection.
+    _retryTimer = Timer.periodic(
+        const Duration(minutes: 2), (_) => _uploadPending());
     _start();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.auth.removeListener(_onAuthChanged);
+    _retryTimer?.cancel();
     _scroll.dispose();
     _titleCtrl.dispose();
     _descCtrl.dispose();
@@ -77,14 +95,33 @@ class _ReportPageState extends State<ReportPage> {
   }
 
   Future<void> _start() async {
-    final reports = await _store.loadReports(widget.user.id);
+    await _reloadReports();
     if (!mounted) return;
     setState(() {
-      _reports = reports..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       _savedSnapshot = _snapshot();
       _loading = false;
     });
     await _recoverAfterCamera();
+    _uploadPending();
+  }
+
+  /// Reads this user's reports from the device, newest first.
+  Future<void> _reloadReports() async {
+    final reports = await _store.loadReports(widget.user.id);
+    if (!mounted) return;
+    setState(() {
+      _reports = reports..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _uploadPending();
+  }
+
+  /// After signing in again, upload what was waiting.
+  void _onAuthChanged() {
+    if (!widget.auth.sessionExpired) _uploadPending();
   }
 
   // ===================== Form helpers =====================
@@ -98,16 +135,20 @@ class _ReportPageState extends State<ReportPage> {
 
   bool get _hasUnsavedChanges => !_readOnly && _snapshot() != _savedSnapshot;
 
-  Report _formAsReport(ReportStatus status) => Report(
-        id: _editingId ?? DateTime.now().microsecondsSinceEpoch.toString(),
-        title: _titleCtrl.text.trim(),
-        description: _descCtrl.text.trim(),
-        photos: List.of(_photos),
-        location: _location,
-        status: status,
-        updatedAt: DateTime.now(),
-        userId: widget.user.id,
-      );
+  Report _formAsReport(ReportStatus status) {
+    final now = DateTime.now();
+    return Report(
+      id: _editingId ?? now.microsecondsSinceEpoch.toString(),
+      title: _titleCtrl.text.trim(),
+      description: _descCtrl.text.trim(),
+      photos: List.of(_photos),
+      location: _location,
+      status: status,
+      updatedAt: now,
+      userId: widget.user.id,
+      submittedAt: status == ReportStatus.submitted ? now : null,
+    );
+  }
 
   /// Puts [report] into the form, or clears the form when null.
   void _fillForm(Report? report) {
@@ -137,6 +178,10 @@ class _ReportPageState extends State<ReportPage> {
 
   Future<void> _takePhoto() async {
     if (_cameraOpen) return;
+    if (_photos.length >= maxPhotosPerReport) {
+      _showMessage('A report can have at most $maxPhotosPerReport photos.');
+      return;
+    }
 
     // The first photo of a report without a location also captures the GPS.
     // Permission is asked before the camera opens, so the two do not clash;
@@ -368,7 +413,8 @@ class _ReportPageState extends State<ReportPage> {
     if (!ok) return;
     await _saveReport(_formAsReport(ReportStatus.submitted));
     setState(() => _fillForm(null));
-    _showMessage('Report submitted (saved on this device).');
+    _showMessage('Report submitted. Uploading...');
+    await _uploadPending(afterSubmit: true);
   }
 
   Future<void> _saveReport(Report report) async {
@@ -376,6 +422,59 @@ class _ReportPageState extends State<ReportPage> {
     final list = _reports.where((r) => r.id != report.id).toList()
       ..insert(0, report);
     if (mounted) setState(() => _reports = list);
+  }
+
+  // ===================== Upload =====================
+
+  /// Sends submitted reports that are not on the server yet.
+  /// [manual]: the user tapped Upload, so reports the server refused before
+  /// are tried again and every result is shown.
+  /// [afterSubmit]: a report was just submitted.
+  Future<void> _uploadPending({
+    bool manual = false,
+    bool afterSubmit = false,
+  }) async {
+    final auth = widget.auth;
+    final token = auth.token;
+    if (_uploading || token == null || auth.user?.id != widget.user.id) return;
+    if (auth.sessionExpired) {
+      if (manual || afterSubmit) {
+        _showMessage('Session expired, sign in again to upload. '
+            'Your reports are kept on this phone.');
+      }
+      return;
+    }
+    final hasWork = _reports
+        .any((r) => r.waitingToUpload && (manual || r.uploadError == null));
+    if (!hasWork) return;
+
+    setState(() => _uploading = true);
+    final run = await widget.uploader.uploadPending(
+      userId: widget.user.id,
+      token: token,
+      retryRefused: manual,
+      onChanged: _reloadReports,
+    );
+    if (run != null && run.sessionExpired) {
+      await auth.markSessionExpired(token);
+    }
+    if (!mounted) return;
+    setState(() => _uploading = false);
+    if (run == null) return; // another upload run was already going
+    await _reloadReports();
+
+    String count(int n) => n == 1 ? '1 report' : '$n reports';
+    final stopped = run.stoppedBecause;
+    final parts = [
+      if (run.uploaded > 0) '${count(run.uploaded)} uploaded.',
+      if (run.refused > 0)
+        '${count(run.refused)} refused by the server. Open it to see why.',
+      if (run.sessionExpired) 'Session expired, sign in again to upload.',
+      if (stopped != null && manual) stopped,
+      if (stopped != null && afterSubmit && !manual)
+        'Saved on this phone. It will upload when the server can be reached.',
+    ];
+    if (parts.isNotEmpty) _showMessage(parts.join(' '));
   }
 
   // ===================== Account =====================
@@ -573,9 +672,13 @@ class _ReportPageState extends State<ReportPage> {
           ],
         ),
         gap,
+        if (_readOnly) ..._viewedUploadStatus(),
         TextField(
           controller: _titleCtrl,
           readOnly: _readOnly,
+          inputFormatters: [
+            LengthLimitingTextInputFormatter(maxTitleLength),
+          ],
           textInputAction: TextInputAction.next,
           textCapitalization: TextCapitalization.sentences,
           decoration: const InputDecoration(
@@ -587,6 +690,9 @@ class _ReportPageState extends State<ReportPage> {
         TextField(
           controller: _descCtrl,
           readOnly: _readOnly,
+          inputFormatters: [
+            LengthLimitingTextInputFormatter(maxDescriptionLength),
+          ],
           minLines: 3,
           maxLines: 6,
           textCapitalization: TextCapitalization.sentences,
@@ -661,7 +767,37 @@ class _ReportPageState extends State<ReportPage> {
         ],
         const SizedBox(height: 24),
         const Divider(),
-        Text('Saved reports', style: Theme.of(context).textTheme.titleMedium),
+        _buildListHeader(),
+      ],
+    );
+  }
+
+  /// Upload state of the submitted report being viewed.
+  List<Widget> _viewedUploadStatus() {
+    final report = _reports.where((r) => r.id == _editingId).firstOrNull;
+    if (report == null) return const [];
+    return [UploadStatus(report: report), const SizedBox(height: 12)];
+  }
+
+  Widget _buildListHeader() {
+    final waiting = _reports.where((r) => r.waitingToUpload).length;
+    return Row(
+      children: [
+        Expanded(
+          child: Text('Saved reports',
+              style: Theme.of(context).textTheme.titleMedium),
+        ),
+        if (waiting > 0 || _uploading)
+          TextButton.icon(
+            onPressed: _uploading ? null : () => _uploadPending(manual: true),
+            icon: _uploading
+                ? const SizedBox.square(
+                    dimension: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.cloud_upload),
+            label: Text(_uploading ? 'Uploading...' : 'Upload ($waiting)'),
+          ),
       ],
     );
   }

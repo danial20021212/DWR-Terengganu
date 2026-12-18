@@ -16,6 +16,16 @@ class ReportStore {
   final _prefs = SharedPreferencesAsync();
   late Directory _photosDir;
 
+  // Changes to the report list run one after another, so the page and the
+  // background upload can't overwrite each other's changes.
+  Future<void> _lastChange = Future.value();
+
+  Future<void> _change(Future<void> Function() action) {
+    final next = _lastChange.then((_) => action());
+    _lastChange = next.catchError((Object _) {});
+    return next;
+  }
+
   /// Call once at startup, before using [photoFile] or [savePhoto].
   Future<void> init() async {
     final docs = await getApplicationDocumentsDirectory();
@@ -32,22 +42,22 @@ class ReportStore {
       (await _loadAll()).where((r) => r.userId == userId).toList();
 
   /// Adds the report, or replaces the one with the same id.
-  Future<void> saveReport(Report report) async {
-    final all = await _loadAll()
-      ..removeWhere((r) => r.id == report.id)
-      ..insert(0, report);
-    await _saveAll(all);
-  }
+  Future<void> saveReport(Report report) => _change(() async {
+        final all = await _loadAll()
+          ..removeWhere((r) => r.id == report.id)
+          ..insert(0, report);
+        await _saveAll(all);
+      });
 
   /// Gives reports that have no owner (made before sign-in existed) to
   /// [userId]. Called on each sign-in, so the first person to sign in gets them.
-  Future<void> claimUnownedReports(int userId) async {
-    final all = await _loadAll();
-    if (!all.any((r) => r.userId == null)) return;
-    await _saveAll([
-      for (final r in all) r.userId == null ? r.withUserId(userId) : r,
-    ]);
-  }
+  Future<void> claimUnownedReports(int userId) => _change(() async {
+        final all = await _loadAll();
+        if (!all.any((r) => r.userId == null)) return;
+        await _saveAll([
+          for (final r in all) r.userId == null ? r.withUserId(userId) : r,
+        ]);
+      });
 
   Future<List<Report>> _loadAll() async {
     final raw = await _prefs.getString(_reportsKey);
