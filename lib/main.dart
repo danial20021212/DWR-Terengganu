@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 
 import 'config/api_config.dart';
+import 'screens/home_shell.dart';
 import 'screens/login_page.dart';
-import 'screens/report_page.dart';
+import 'services/activity_store.dart';
 import 'services/api_client.dart';
 import 'services/auth_api.dart';
 import 'services/auth_service.dart';
@@ -35,6 +36,7 @@ Future<void> main() async {
   runApp(SiteReportApp(
     auth: auth,
     store: store,
+    activityStore: ActivityStore(),
     uploader: uploader,
     locationService: LocationService(),
   ));
@@ -45,12 +47,14 @@ class SiteReportApp extends StatefulWidget {
     super.key,
     required this.auth,
     required this.store,
+    required this.activityStore,
     required this.uploader,
     required this.locationService,
   });
 
   final AuthService auth;
   final ReportStore store;
+  final ActivityStore activityStore;
   final ReportUploader uploader;
   final LocationService locationService;
 
@@ -96,12 +100,13 @@ class _SiteReportAppState extends State<SiteReportApp>
               configError: ApiConfig.current.error,
             );
           }
-          return ReportPage(
-            // A different user gets a fresh page with their own reports.
+          return HomeShell(
+            // A different user gets fresh pages with their own reports.
             key: ValueKey(user.id),
             user: user,
             auth: widget.auth,
             store: widget.store,
+            activityStore: widget.activityStore,
             uploader: widget.uploader,
             locationService: widget.locationService,
           );
