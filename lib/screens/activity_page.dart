@@ -8,6 +8,7 @@ import '../models/activity.dart';
 import '../models/app_user.dart';
 import '../models/site_location.dart';
 import '../services/activity_store.dart';
+import '../services/activity_uploader.dart';
 import '../services/location_service.dart';
 import '../services/photo_store.dart';
 import '../utils/format.dart';
@@ -26,6 +27,7 @@ class ActivityPage extends StatefulWidget {
     required this.store,
     required this.photos,
     required this.locationService,
+    required this.uploader,
     required this.activity,
     this.locateNow = false,
   });
@@ -34,6 +36,7 @@ class ActivityPage extends StatefulWidget {
   final ActivityStore store;
   final PhotoStore photos;
   final LocationService locationService;
+  final ActivityUploader uploader;
   final Activity activity;
 
   /// Start getting the GPS location as soon as the page opens.
@@ -68,6 +71,7 @@ class _ActivityPageState extends State<ActivityPage>
   void initState() {
     super.initState();
     _tabs.addListener(_tabChanged);
+    widget.uploader.addListener(_uploaderChanged);
     if (widget.locateNow && _activity.location == null && !_readOnly) {
       _captureLocation(LocationSource.photo);
     }
@@ -78,6 +82,7 @@ class _ActivityPageState extends State<ActivityPage>
     _locationRequest++; // A fix arriving later is ignored.
     _tabs.removeListener(_tabChanged);
     _tabs.dispose();
+    widget.uploader.removeListener(_uploaderChanged);
     super.dispose();
   }
 
@@ -85,10 +90,27 @@ class _ActivityPageState extends State<ActivityPage>
     if (_tabs.indexIsChanging) return;
     setState(() {}); // The Add button depends on the tab.
     if (_section == _activity.lastSection) return;
-    // Remember the tab without counting it as an edit.
-    _activity = _activity.copyWith(lastSection: _section);
-    widget.store.save(_activity);
+    // Remember the tab without counting it as an edit. Only the tab is
+    // changed, so an upload result saved meanwhile is kept.
+    final section = _section;
+    _activity = _activity.copyWith(lastSection: section);
+    widget.store.update(_activity.id, (a) => a.copyWith(lastSection: section));
   }
+
+  /// The uploader sent this activity, or the server sent it back to the
+  /// drafts: show the saved copy.
+  Future<void> _uploaderChanged() async {
+    if (!mounted) return;
+    setState(() {}); // Uploading or not, shown in the Approval tab.
+    if (!_activity.isSubmitted) return;
+    final saved = await widget.store.get(_activity.id);
+    if (saved == null || !mounted) return;
+    if (saved.sn != _activity.sn || saved.status != _activity.status) {
+      setState(() => _activity = saved.copyWith(lastSection: _section));
+    }
+  }
+
+  void _uploadNow() => widget.uploader.uploadAll(widget.user.id);
 
   /// Applies a change, saves it, and shows it.
   void _update(Activity Function(Activity a) change) {
@@ -507,11 +529,14 @@ class _ActivityPageState extends State<ActivityPage>
     _update((a) => a.copyWith(
           status: ActivityStatus.submitted,
           submittedAt: now,
+          uploadError: null,
         ));
+    // Saving is queued before this starts, so the uploader sees it.
+    _uploadNow();
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(const SnackBar(
-        content: Text('Submitted. It is now in the Submitted list.'),
+        content: Text('Submitted. Sending it to the server.'),
       ));
   }
 
@@ -552,7 +577,13 @@ class _ActivityPageState extends State<ActivityPage>
           onPinOnMap: _onPinOnMap,
           onOpenSettings: _gps.openAppSettings,
         ),
-      ActivitySection.approval => ApprovalTab(activity: a, onSubmit: _submit),
+      ActivitySection.approval => ApprovalTab(
+          activity: a,
+          onSubmit: _submit,
+          uploading: widget.uploader.busy,
+          uploadProblem: widget.uploader.problem,
+          onUploadNow: _uploadNow,
+        ),
     };
   }
 
@@ -790,13 +821,18 @@ class _StatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final submitted = activity.isSubmitted;
+    final (icon, label, color) = activity.isUploaded
+        ? (Icons.cloud_done, 'Submitted', Colors.green.shade100)
+        : activity.waitingToUpload
+            ? (Icons.cloud_upload, 'Waiting to upload', Colors.blue.shade100)
+            : activity.uploadError != null
+                ? (Icons.error_outline, 'Sent back', Colors.red.shade100)
+                : (Icons.edit_note, 'Draft', Colors.orange.shade100);
     return Chip(
       visualDensity: VisualDensity.compact,
-      avatar: Icon(submitted ? Icons.send : Icons.edit_note, size: 18),
-      label: Text(submitted ? 'Submitted' : 'Draft'),
-      backgroundColor:
-          submitted ? Colors.green.shade100 : Colors.orange.shade100,
+      avatar: Icon(icon, size: 18),
+      label: Text(label),
+      backgroundColor: color,
     );
   }
 }

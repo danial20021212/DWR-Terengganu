@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import '../models/activity.dart';
 import '../models/app_user.dart';
 import '../services/activity_store.dart';
+import '../services/activity_uploader.dart';
 import '../services/location_service.dart';
 import '../services/photo_store.dart';
 import '../utils/format.dart';
@@ -20,6 +21,7 @@ class ActivitiesPage extends StatefulWidget {
     required this.store,
     required this.photos,
     required this.locationService,
+    required this.uploader,
     required this.onLogout,
   });
 
@@ -27,6 +29,7 @@ class ActivitiesPage extends StatefulWidget {
   final ActivityStore store;
   final PhotoStore photos;
   final LocationService locationService;
+  final ActivityUploader uploader;
   /// Signs out, after the worker confirmed.
   final Future<void> Function() onLogout;
 
@@ -38,15 +41,36 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
   List<Activity> _all = [];
   bool _loading = true;
 
+  // Coming back to the app, e.g. after the phone got signal back, is a good
+  // time to send what is waiting.
+  late final AppLifecycleListener _lifecycle;
+
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(onResume: () => _upload());
+    widget.uploader.addListener(_uploaderChanged);
     _start();
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    widget.uploader.removeListener(_uploaderChanged);
+    super.dispose();
   }
 
   Future<void> _start() async {
     await _reload();
     await _recoverPhoto();
+    _upload();
+  }
+
+  Future<void> _upload() => widget.uploader.uploadAll(widget.user.id);
+
+  void _uploaderChanged() {
+    // Show SNs as they come, and what the server sent back.
+    _reload();
   }
 
   /// Android only: if the app was closed while the camera was open, attach
@@ -121,6 +145,7 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
           store: widget.store,
           photos: widget.photos,
           locationService: widget.locationService,
+          uploader: widget.uploader,
           activity: activity,
           locateNow: locateNow,
         ),
@@ -240,6 +265,7 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
                     empty: 'Nothing submitted yet.',
                     hint: 'Finished activities show here after you submit '
                         'them from the Approval tab.',
+                    header: _uploadBanner(submitted),
                   ),
                 ],
               ),
@@ -247,8 +273,53 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
     );
   }
 
+  /// How many submitted activities the server doesn't have yet, and why.
+  Widget? _uploadBanner(List<Activity> submitted) {
+    final waiting = submitted.where((a) => a.waitingToUpload).length;
+    if (waiting == 0) return null;
+    final uploader = widget.uploader;
+    final theme = Theme.of(context);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      color: theme.colorScheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(0, 4, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            ListTile(
+              leading: uploader.busy
+                  ? const SizedBox.square(
+                      dimension: 24,
+                      child: CircularProgressIndicator(strokeWidth: 3),
+                    )
+                  : const Icon(Icons.cloud_upload),
+              title: Text(waiting == 1
+                  ? '1 activity waiting to upload'
+                  : '$waiting activities waiting to upload'),
+              subtitle: Text(uploader.busy
+                  ? 'Sending to the server…'
+                  : uploader.problem ??
+                      'They are sent when the phone has internet.'),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: uploader.busy ? null : _upload,
+              icon: const Icon(Icons.sync),
+              label: const Text('Upload now'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _refresh() async {
+    await _upload();
+    await _reload();
+  }
+
   Widget _list(List<Activity> items,
-      {required String empty, required String hint}) {
+      {required String empty, required String hint, Widget? header}) {
     if (items.isEmpty) {
       final theme = Theme.of(context);
       return Center(
@@ -271,16 +342,21 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
         ),
       );
     }
+    final offset = header == null ? 0 : 1;
     return RefreshIndicator(
-      onRefresh: _reload,
+      onRefresh: _refresh,
       child: ListView.builder(
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
-        itemCount: items.length,
-        itemBuilder: (context, i) => _ActivityCard(
-          activity: items[i],
-          onOpen: () => _open(items[i]),
-          onDelete: items[i].isDraft ? () => _delete(items[i]) : null,
-        ),
+        itemCount: items.length + offset,
+        itemBuilder: (context, i) {
+          if (i < offset) return header!;
+          final activity = items[i - offset];
+          return _ActivityCard(
+            activity: activity,
+            onOpen: () => _open(activity),
+            onDelete: activity.isDraft ? () => _delete(activity) : null,
+          );
+        },
       ),
     );
   }
@@ -350,6 +426,16 @@ class _ActivityCard extends StatelessWidget {
                         style: theme.textTheme.bodyMedium,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis),
+                    if (a.isDraft && a.uploadError != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Sent back by the server: ${a.uploadError}',
+                        style: theme.textTheme.bodySmall
+                            ?.copyWith(color: theme.colorScheme.error),
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     Row(
                       children: [
@@ -357,9 +443,12 @@ class _ActivityCard extends StatelessWidget {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            a.isSubmitted && a.submittedAt != null
-                                ? 'Submitted ${formatDateTime(a.submittedAt!)}'
-                                : 'Last edited ${formatDateTime(a.updatedAt)}',
+                            [
+                              a.isSubmitted && a.submittedAt != null
+                                  ? 'Submitted ${formatDateTime(a.submittedAt!)}'
+                                  : 'Last edited ${formatDateTime(a.updatedAt)}',
+                              if (a.sn != null) 'SN ${a.sn}',
+                            ].join(' · '),
                             style: theme.textTheme.bodySmall,
                             overflow: TextOverflow.ellipsis,
                           ),

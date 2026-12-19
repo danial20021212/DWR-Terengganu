@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'config/api_config.dart';
 import 'screens/activities_page.dart';
 import 'screens/login_page.dart';
+import 'services/activity_api.dart';
 import 'services/activity_store.dart';
+import 'services/activity_uploader.dart';
 import 'services/auth_api.dart';
 import 'services/auth_service.dart';
 import 'services/location_service.dart';
@@ -25,9 +27,19 @@ Future<void> main() async {
   // Only reads the device, so a signed-in user gets in even offline.
   await auth.load();
 
+  final activityStore = ActivityStore();
+  final uploader = ActivityUploader(
+    store: activityStore,
+    api: ActivityApi(config: ApiConfig.current),
+    photoFile: photos.file,
+    token: () => auth.sessionExpired ? null : auth.token,
+    onUnauthorized: auth.markSessionExpired,
+  );
+
   runApp(SiteReportApp(
     auth: auth,
-    activityStore: ActivityStore(),
+    activityStore: activityStore,
+    uploader: uploader,
     photos: photos,
     locationService: LocationService(),
   ));
@@ -38,12 +50,14 @@ class SiteReportApp extends StatefulWidget {
     super.key,
     required this.auth,
     required this.activityStore,
+    required this.uploader,
     required this.photos,
     required this.locationService,
   });
 
   final AuthService auth;
   final ActivityStore activityStore;
+  final ActivityUploader uploader;
   final PhotoStore photos;
   final LocationService locationService;
 
@@ -96,6 +110,7 @@ class _SiteReportAppState extends State<SiteReportApp>
             store: widget.activityStore,
             photos: widget.photos,
             locationService: widget.locationService,
+            uploader: widget.uploader,
             onLogout: widget.auth.signOut,
           );
         },

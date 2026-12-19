@@ -65,6 +65,28 @@ class ActivityStore {
         await _saveAll(all);
       });
 
+  /// The activity with this id, or null.
+  Future<Activity?> get(String id) async {
+    await _lastChange;
+    return (await _loadAll()).where((a) => a.id == id).firstOrNull;
+  }
+
+  /// Changes the saved copy of one activity, so changes made elsewhere in the
+  /// meantime are kept. [change] returns null to leave it as it is.
+  /// Returns the saved activity, or null when nothing was saved.
+  Future<Activity?> update(String id, Activity? Function(Activity a) change) {
+    Activity? saved;
+    return _change(() async {
+      final all = await _loadAll();
+      final index = all.indexWhere((a) => a.id == id);
+      if (index == -1) return;
+      final next = change(all[index]);
+      if (next == null) return;
+      all[index] = saved = next;
+      await _saveAll(all);
+    }).then((_) => saved);
+  }
+
   Future<void> delete(String id) => _change(() async {
         final all = await _loadAll();
         final before = all.length;

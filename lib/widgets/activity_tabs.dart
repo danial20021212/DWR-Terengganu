@@ -613,10 +613,24 @@ class ImagesTab extends StatelessWidget {
 // ===================== Approval =====================
 
 class ApprovalTab extends StatelessWidget {
-  const ApprovalTab({super.key, required this.activity, required this.onSubmit});
+  const ApprovalTab({
+    super.key,
+    required this.activity,
+    required this.onSubmit,
+    this.uploading = false,
+    this.uploadProblem,
+    this.onUploadNow,
+  });
 
   final Activity activity;
   final VoidCallback onSubmit;
+
+  /// The uploader is sending right now.
+  final bool uploading;
+
+  /// Why the last upload try stopped, e.g. no internet.
+  final String? uploadProblem;
+  final VoidCallback? onUploadNow;
 
   @override
   Widget build(BuildContext context) {
@@ -648,8 +662,21 @@ class ApprovalTab extends StatelessWidget {
     return TabScroll(
       name: 'approval',
       slivers: [
+        if (activity.isDraft && activity.uploadError != null)
+          SliverToBoxAdapter(
+            child: Card(
+              color: theme.colorScheme.errorContainer,
+              child: ListTile(
+                leading: Icon(Icons.error_outline,
+                    color: theme.colorScheme.onErrorContainer),
+                title: const Text('The server did not accept this activity'),
+                subtitle: Text(
+                    '${activity.uploadError}\nFix it and submit again.'),
+              ),
+            ),
+          ),
         SliverToBoxAdapter(
-          child: activity.isSubmitted
+          child: activity.isUploaded
               ? Card(
                   color: theme.colorScheme.secondaryContainer,
                   child: ListTile(
@@ -657,10 +684,17 @@ class ApprovalTab extends StatelessWidget {
                     title: const Text('Submitted, waiting for approval'),
                     subtitle: Text(
                       '${activity.submittedAt == null ? '' : 'Submitted ${formatDateTime(activity.submittedAt!)}. '}'
-                      'It can no longer be edited. Sending it to the server '
-                      'comes in a later update.',
+                      '${activity.uploadedAt == null ? '' : 'Received by the server ${formatDateTime(activity.uploadedAt!)}. '}'
+                      'SN ${activity.sn}. It can no longer be edited.',
                     ),
                   ),
+                )
+              : activity.waitingToUpload
+              ? _WaitingToUploadCard(
+                  activity: activity,
+                  uploading: uploading,
+                  problem: uploadProblem,
+                  onUploadNow: onUploadNow,
                 )
               : Card(
                   child: Padding(
@@ -753,6 +787,56 @@ class ApprovalTab extends StatelessWidget {
           },
         ),
       ],
+    );
+  }
+}
+
+/// A submitted activity the server doesn't have yet.
+class _WaitingToUploadCard extends StatelessWidget {
+  const _WaitingToUploadCard({
+    required this.activity,
+    required this.uploading,
+    required this.problem,
+    required this.onUploadNow,
+  });
+
+  final Activity activity;
+  final bool uploading;
+  final String? problem;
+  final VoidCallback? onUploadNow;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      color: theme.colorScheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(0, 4, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            ListTile(
+              leading: uploading
+                  ? const SizedBox.square(
+                      dimension: 24,
+                      child: CircularProgressIndicator(strokeWidth: 3),
+                    )
+                  : const Icon(Icons.cloud_upload),
+              title: const Text('Submitted, waiting to upload'),
+              subtitle: Text(
+                '${activity.submittedAt == null ? '' : 'Submitted ${formatDateTime(activity.submittedAt!)}. '}'
+                '${uploading ? 'Sending it to the server…' : problem ?? 'It is sent when the phone has internet.'}'
+                '\nIt can no longer be edited.',
+              ),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: uploading ? null : onUploadNow,
+              icon: const Icon(Icons.sync),
+              label: const Text('Upload now'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

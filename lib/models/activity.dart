@@ -34,6 +34,8 @@ class Activity {
     this.approvalLog = const [],
     this.status = ActivityStatus.draft,
     this.submittedAt,
+    this.uploadedAt,
+    this.uploadError,
     this.lastSection = ActivitySection.accomplishment,
   });
 
@@ -56,7 +58,8 @@ class Activity {
 
   final String crewName;
 
-  /// Serial number. The server gives it, so it is null until uploaded.
+  /// Serial number. The server gives it when it receives the activity, so
+  /// it is null until then.
   final int? sn;
 
   // ----- Sections -----
@@ -80,11 +83,24 @@ class Activity {
   final ActivityStatus status;
   final DateTime? submittedAt;
 
+  /// When the server received it. Null until uploaded.
+  final DateTime? uploadedAt;
+
+  /// Why the server sent it back to the drafts, shown until it is
+  /// submitted again.
+  final String? uploadError;
+
   /// The tab that was open last, so a draft reopens where it was left.
   final ActivitySection lastSection;
 
   bool get isDraft => status == ActivityStatus.draft;
   bool get isSubmitted => status == ActivityStatus.submitted;
+
+  /// Submitted on the phone, and the server has it.
+  bool get isUploaded => isSubmitted && sn != null;
+
+  /// Submitted on the phone, but not sent to the server yet.
+  bool get waitingToUpload => isSubmitted && sn == null;
 
   int get weekNo => isoWeek(date);
 
@@ -170,7 +186,10 @@ class Activity {
     List<String>? afterPhotos,
     Object? location = _keep,
     ActivityStatus? status,
-    DateTime? submittedAt,
+    Object? submittedAt = _keep,
+    int? sn,
+    DateTime? uploadedAt,
+    Object? uploadError = _keep,
     ActivitySection? lastSection,
   }) {
     return Activity(
@@ -184,7 +203,7 @@ class Activity {
       division: rmu?.division ?? division,
       package: rmu?.package ?? package,
       crewName: crewName ?? this.crewName,
-      sn: sn,
+      sn: sn ?? this.sn,
       accomplishments: accomplishments ?? this.accomplishments,
       labour: labour ?? this.labour,
       equipment: equipment ?? this.equipment,
@@ -197,7 +216,13 @@ class Activity {
           : location as SiteLocation?,
       approvalLog: approvalLog,
       status: status ?? this.status,
-      submittedAt: submittedAt ?? this.submittedAt,
+      submittedAt: identical(submittedAt, _keep)
+          ? this.submittedAt
+          : submittedAt as DateTime?,
+      uploadedAt: uploadedAt ?? this.uploadedAt,
+      uploadError: identical(uploadError, _keep)
+          ? this.uploadError
+          : uploadError as String?,
       lastSection: lastSection ?? this.lastSection,
     );
   }
@@ -254,6 +279,8 @@ class Activity {
         'approvalLog': [for (final e in approvalLog) e.toJson()],
         'status': status.name,
         'submittedAt': submittedAt?.toUtc().toIso8601String(),
+        'uploadedAt': uploadedAt?.toUtc().toIso8601String(),
+        'uploadError': uploadError,
         'lastSection': lastSection.name,
       };
 
@@ -294,6 +321,8 @@ class Activity {
       status: ActivityStatus.values.asNameMap()[json['status']] ??
           ActivityStatus.draft,
       submittedAt: _time(json['submittedAt']),
+      uploadedAt: _time(json['uploadedAt']),
+      uploadError: json['uploadError'] as String?,
       lastSection: ActivitySection.values.asNameMap()[json['lastSection']] ??
           ActivitySection.accomplishment,
     );

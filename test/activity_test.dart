@@ -1,18 +1,23 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dwr_terengganu/config/api_config.dart';
 import 'package:dwr_terengganu/data/reference_data.dart';
 import 'package:dwr_terengganu/models/activity.dart';
 import 'package:dwr_terengganu/models/app_user.dart';
 import 'package:dwr_terengganu/models/site_location.dart';
 import 'package:dwr_terengganu/screens/activities_page.dart';
 import 'package:dwr_terengganu/screens/activity_page.dart';
+import 'package:dwr_terengganu/services/activity_api.dart';
 import 'package:dwr_terengganu/services/activity_store.dart';
+import 'package:dwr_terengganu/services/activity_uploader.dart';
 import 'package:dwr_terengganu/services/location_service.dart';
 import 'package:dwr_terengganu/services/photo_store.dart';
 import 'package:dwr_terengganu/utils/format.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 const user = AppUser(id: 7, email: 'ali@example.com', name: 'test');
 
@@ -57,20 +62,74 @@ final site = SiteLocation(
 late Directory photoFolder;
 late PhotoStore photos;
 
-ActivityPage page(ActivityStore store, Activity activity) => ActivityPage(
+final testServer = ApiConfig.parse('http://test.local', allowHttp: true);
+
+/// The server's answer to a stored report.
+http.Response accepted(int sn) => http.Response(
+      jsonEncode({
+        'alreadyReceived': false,
+        'report': {'sn': sn, 'receivedAt': '2026-12-18T10:10:00+08:00'},
+      }),
+      201,
+      headers: {'content-type': 'application/json'},
+    );
+
+http.Response refused(int status, String detail) => http.Response(
+      jsonEncode({'error': 'validation_failed', 'detail': detail}),
+      status,
+      headers: {'content-type': 'application/json'},
+    );
+
+/// An uploader that talks to [server] instead of the network. By default
+/// the server accepts everything, as SN 15.
+ActivityUploader uploaderFor(
+  ActivityStore store, {
+  MockClientHandler? server,
+  String? token = 'good-token',
+  Future<void> Function(String token)? onUnauthorized,
+}) =>
+    ActivityUploader(
+      store: store,
+      api: ActivityApi(
+        config: testServer,
+        client: MockClient(server ?? (_) async => accepted(15)),
+      ),
+      photoFile: photos.file,
+      token: () => token,
+      onUnauthorized: onUnauthorized ?? (_) async {},
+    );
+
+ActivityPage page(ActivityStore store, Activity activity,
+        {ActivityUploader? uploader}) =>
+    ActivityPage(
       user: user,
       store: store,
       photos: photos,
       locationService: LocationService(),
+      uploader: uploader ?? uploaderFor(store),
       activity: activity,
     );
 
-ActivitiesPage listPage(ActivityStore store) => ActivitiesPage(
+ActivitiesPage listPage(ActivityStore store, {ActivityUploader? uploader}) =>
+    ActivitiesPage(
       user: user,
       store: store,
       photos: photos,
       locationService: LocationService(),
+      uploader: uploader ?? uploaderFor(store),
       onLogout: () async {},
+    );
+
+/// Ready to submit, and submitted.
+Activity submittedSample({String id = 'a1', int userId = 7}) => sample(
+      id: id,
+      userId: userId,
+      accomplishments: const [route],
+      labour: const [driver],
+      location: site,
+    ).copyWith(
+      status: ActivityStatus.submitted,
+      submittedAt: DateTime.utc(2026, 12, 18, 2, 5),
     );
 
 const route = AccomplishmentRow(
@@ -285,6 +344,169 @@ void main() {
     });
   });
 
+  group('Upload', () {
+    test('the report matches what the server expects', () {
+      final a = submittedSample().copyWith(
+        beforePhotos: ['b1.jpg', 'gone.jpg'],
+        afterPhotos: ['a1.jpg'],
+        generalRemarks: '  Hujan petang.  ',
+      );
+      final json = uploadJson(a, photos: {'b1.jpg', 'a1.jpg'});
+      expect(json['clientId'], 'a1');
+      expect(json['date'], '2026-12-18');
+      expect(json['package'], 3);
+      expect(json['rmuCode'], '304');
+      expect(json['rmuName'], 'Mukah');
+      expect(json['crewName'], 'test');
+      expect(json['generalRemarks'], 'Hujan petang.');
+      expect(json['beforePhotos'], ['b1.jpg']); // gone.jpg has no file
+      expect(json['afterPhotos'], ['a1.jpg']);
+      final row = (json['accomplishments'] as List).single as Map;
+      expect(row['activityCode'], '3018');
+      expect(row['routeNo'], 'Q1289');
+      expect(row['quantity'], 24.15);
+      expect(((json['labour'] as List).single as Map)['code'], 'L03');
+      expect(json['equipment'], isEmpty);
+      final location = json['location'] as Map;
+      expect(location['source'], 'photo');
+      expect(location['capturedAt'], '2026-12-18T09:30:00.000+08:00');
+      expect(json['submittedAt'], '2026-12-18T10:05:00.000+08:00');
+      // Survives being sent as text.
+      expect(jsonDecode(jsonEncode(json)), isA<Map>());
+    });
+
+    test('sends the report and the photo files with the token', () async {
+      await photos.file('photo_up.jpg').writeAsBytes([0xff, 0xd8, 0xff, 1]);
+      final a = submittedSample().copyWith(beforePhotos: ['photo_up.jpg']);
+      late http.Request sent;
+      final api = ActivityApi(
+        config: testServer,
+        client: MockClient((request) async {
+          sent = request;
+          return accepted(7);
+        }),
+      );
+
+      final result = await api.submit('good-token', a, photos.file);
+
+      expect(result.sn, 7);
+      expect(result.receivedAt, DateTime.utc(2026, 12, 18, 2, 10));
+      expect(sent.method, 'POST');
+      expect(sent.url.toString(), 'http://test.local/api/daily-work-reports');
+      expect(sent.headers['Authorization'], 'Bearer good-token');
+      expect(sent.headers['content-type'], startsWith('multipart/form-data'));
+      final body = latin1.decode(sent.bodyBytes);
+      expect(body, contains('name="report"'));
+      expect(body, contains('"clientId":"a1"'));
+      expect(body, contains('name="photos"; filename="photo_up.jpg"'));
+    });
+
+    test('a received activity gets its SN; drafts and others are not sent',
+        () async {
+      final store = ActivityStore(storage: MemoryTextStorage());
+      await store.save(submittedSample(id: 'mine'));
+      await store.save(sample(id: 'draft'));
+      await store.save(submittedSample(id: 'other', userId: 8));
+      final requests = <String>[];
+      final uploader = uploaderFor(store, server: (request) async {
+        requests.add(request.url.path);
+        return accepted(31);
+      });
+
+      await uploader.uploadAll(user.id);
+
+      expect(requests, hasLength(1));
+      final mine = (await store.get('mine'))!;
+      expect(mine.sn, 31);
+      expect(mine.isUploaded, isTrue);
+      expect(mine.uploadedAt, DateTime.utc(2026, 12, 18, 2, 10));
+      expect((await store.get('draft'))!.sn, isNull);
+      expect((await store.get('other'))!.sn, isNull);
+      expect(uploader.problem, isNull);
+
+      // Already received: not sent again.
+      await uploader.uploadAll(user.id);
+      expect(requests, hasLength(1));
+    });
+
+    test('refused by the server: back to the drafts with the reason',
+        () async {
+      final store = ActivityStore(storage: MemoryTextStorage());
+      await store.save(submittedSample());
+      final uploader = uploaderFor(store,
+          server: (_) async =>
+              refused(400, 'Add at least one labour row.'));
+
+      await uploader.uploadAll(user.id);
+
+      final a = (await store.get('a1'))!;
+      expect(a.isDraft, isTrue);
+      expect(a.submittedAt, isNull);
+      expect(a.uploadError, 'Add at least one labour row.');
+      expect(a.lastSection, ActivitySection.approval);
+      // Submitting again clears the reason.
+      expect(
+        a.copyWith(status: ActivityStatus.submitted, uploadError: null)
+            .uploadError,
+        isNull,
+      );
+    });
+
+    test('no internet: keeps waiting and says why', () async {
+      final store = ActivityStore(storage: MemoryTextStorage());
+      await store.save(submittedSample());
+      final uploader = uploaderFor(store,
+          server: (_) async => throw http.ClientException('offline'));
+
+      await uploader.uploadAll(user.id);
+
+      final a = (await store.get('a1'))!;
+      expect(a.waitingToUpload, isTrue);
+      expect(a.uploadError, isNull);
+      expect(uploader.problem, contains("Can't reach the server"));
+      expect(uploader.busy, isFalse);
+    });
+
+    test('expired session: marks it and keeps waiting', () async {
+      final store = ActivityStore(storage: MemoryTextStorage());
+      await store.save(submittedSample());
+      String? expired;
+      final uploader = uploaderFor(store,
+          server: (_) async => refused(401, 'Session expired'),
+          onUnauthorized: (token) async => expired = token);
+
+      await uploader.uploadAll(user.id);
+
+      expect(expired, 'good-token');
+      expect((await store.get('a1'))!.waitingToUpload, isTrue);
+      expect(uploader.problem, ActivityUploader.sessionExpiredMessage);
+
+      // Without a token nothing is sent.
+      var sent = 0;
+      final signedOut = uploaderFor(store, token: null, server: (_) async {
+        sent++;
+        return accepted(1);
+      });
+      await signedOut.uploadAll(user.id);
+      expect(sent, 0);
+      expect(signedOut.problem, ActivityUploader.sessionExpiredMessage);
+    });
+
+    test('a store update keeps changes saved by others', () async {
+      final store = ActivityStore(storage: MemoryTextStorage());
+      final a = submittedSample();
+      await store.save(a);
+      await store.update('a1', (s) => s.copyWith(sn: 5));
+      // A page that still holds the old copy only changes the tab.
+      await store.update(
+          'a1', (s) => s.copyWith(lastSection: ActivitySection.images));
+      final saved = (await store.get('a1'))!;
+      expect(saved.sn, 5);
+      expect(saved.lastSection, ActivitySection.images);
+      expect(await store.update('missing', (s) => s), isNull);
+    });
+  });
+
   group('Screens', () {
     testWidgets('create an activity, add a row, see it in drafts',
         (tester) async {
@@ -438,8 +660,61 @@ void main() {
       final saved = (await store.load(user.id)).single;
       expect(saved.isSubmitted, isTrue);
       expect(saved.submittedAt, isNotNull);
+      // Sent to the (test) server straight away, which gave it SN 15.
+      expect(saved.sn, 15);
       expect(find.text('Edit Details'), findsNothing);
       expect(find.text('Submitted, waiting for approval'), findsOneWidget);
+      expect(find.textContaining('SN 15'), findsWidgets);
+      expect(find.text('P3/304/Mukah/2026/Dec/test/15'), findsOneWidget);
+    });
+
+    testWidgets('offline, a submitted activity waits and can be retried',
+        (tester) async {
+      phoneScreen(tester);
+      final store = ActivityStore(storage: MemoryTextStorage());
+      await store.save(submittedSample());
+      var online = false;
+      final uploader = uploaderFor(store, server: (_) async {
+        if (!online) throw http.ClientException('no signal');
+        return accepted(21);
+      });
+      await tester.pumpWidget(MaterialApp(
+        home: listPage(store, uploader: uploader),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Submitted (1)'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('1 activity waiting to upload'), findsOneWidget);
+      expect(find.textContaining("Can't reach the server"), findsOneWidget);
+      expect(find.text('Waiting to upload'), findsOneWidget);
+
+      online = true;
+      await tester.tap(find.text('Upload now'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('1 activity waiting to upload'), findsNothing);
+      expect(find.textContaining('SN 21'), findsOneWidget);
+      expect((await store.get('a1'))!.sn, 21);
+    });
+
+    testWidgets('a draft the server sent back shows why', (tester) async {
+      phoneScreen(tester);
+      final store = ActivityStore(storage: MemoryTextStorage());
+      final a = sample(
+        accomplishments: const [route],
+        labour: const [driver],
+        location: site,
+        lastSection: ActivitySection.approval,
+      ).copyWith(uploadError: 'The crew name cannot contain "/".');
+      await store.save(a);
+      await tester.pumpWidget(MaterialApp(home: page(store, a)));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Sent back'), findsOneWidget);
+      expect(find.text('The server did not accept this activity'),
+          findsOneWidget);
+      expect(find.textContaining('cannot contain "/"'), findsOneWidget);
     });
 
     testWidgets('submit is blocked until the required rows are there',
