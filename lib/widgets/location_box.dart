@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../models/report.dart';
+import '../models/site_location.dart';
 import '../utils/format.dart';
 
 /// Accuracy worse than this (in metres) shows a warning.
@@ -17,7 +17,7 @@ class LocationBox extends StatelessWidget {
     required this.onOpenSettings,
   });
 
-  final ReportLocation? location;
+  final SiteLocation? location;
   final bool locating;
   final String? error;
   final bool preciseOff;

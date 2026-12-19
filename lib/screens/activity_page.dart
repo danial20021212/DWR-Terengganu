@@ -1,12 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../models/activity.dart';
 import '../models/app_user.dart';
+import '../models/site_location.dart';
 import '../services/activity_store.dart';
+import '../services/location_service.dart';
+import '../services/photo_store.dart';
 import '../utils/format.dart';
 import '../widgets/activity_editors.dart';
 import '../widgets/activity_tabs.dart';
+import '../widgets/location_map.dart';
 import 'activity_details_page.dart';
 
 /// One activity: its main details on top, then a tab per section. Every
@@ -17,12 +24,20 @@ class ActivityPage extends StatefulWidget {
     super.key,
     required this.user,
     required this.store,
+    required this.photos,
+    required this.locationService,
     required this.activity,
+    this.locateNow = false,
   });
 
   final AppUser user;
   final ActivityStore store;
+  final PhotoStore photos;
+  final LocationService locationService;
   final Activity activity;
+
+  /// Start getting the GPS location as soon as the page opens.
+  final bool locateNow;
 
   @override
   State<ActivityPage> createState() => _ActivityPageState();
@@ -37,17 +52,30 @@ class _ActivityPageState extends State<ActivityPage>
     initialIndex: widget.activity.lastSection.index,
   );
 
+  // ----- Camera and GPS (Image tab) -----
+  final _picker = ImagePicker();
+  bool _cameraOpen = false;
+  bool _locating = false;
+  String? _locationError;
+  bool _preciseOff = false;
+  int _locationRequest = 0; // Increased to ignore an old, unfinished request.
+
   bool get _readOnly => _activity.isSubmitted;
   ActivitySection get _section => ActivitySection.values[_tabs.index];
+  LocationService get _gps => widget.locationService;
 
   @override
   void initState() {
     super.initState();
     _tabs.addListener(_tabChanged);
+    if (widget.locateNow && _activity.location == null && !_readOnly) {
+      _captureLocation(LocationSource.photo);
+    }
   }
 
   @override
   void dispose() {
+    _locationRequest++; // A fix arriving later is ignored.
     _tabs.removeListener(_tabChanged);
     _tabs.dispose();
     super.dispose();
@@ -168,6 +196,287 @@ class _ActivityPageState extends State<ActivityPage>
     }
   }
 
+  // ===================== Photos =====================
+
+  Future<void> _takePhoto(PhotoKind kind) async {
+    if (_cameraOpen || _readOnly) return;
+    if (_activity.allPhotos.length >= maxPhotosPerActivity) {
+      _showMessage(
+          'An activity can have at most $maxPhotosPerActivity photos.');
+      return;
+    }
+
+    // The first photo of an activity without a location also captures the
+    // GPS. Permission is asked before the camera opens, so the two do not
+    // clash; the GPS then runs while the camera is open.
+    final wantsLocation = _activity.location == null && !_locating;
+    LocationException? problem;
+    if (wantsLocation) {
+      try {
+        await _gps.ensureReady();
+        _captureLocation(LocationSource.photo);
+      } on LocationException catch (e) {
+        problem = e;
+        setState(() => _locationError = e.message);
+      }
+    }
+
+    // In case Android closes the app while the camera is open.
+    await widget.photos.savePending(PendingShot(
+      userId: widget.user.id,
+      activityId: _activity.id,
+      kind: kind,
+    ));
+    if (!mounted) return;
+    setState(() => _cameraOpen = true);
+    XFile? shot;
+    try {
+      shot = await _picker.pickImage(
+        source: ImageSource.camera,
+        maxWidth: 1920,
+        maxHeight: 1920,
+        imageQuality: 85,
+      );
+    } on PlatformException catch (e) {
+      _showCameraProblem(e);
+    } finally {
+      if (mounted) setState(() => _cameraOpen = false);
+    }
+    await widget.photos.clearPending();
+    if (!mounted) return;
+    if (problem != null) _showLocationProblem(problem);
+
+    if (shot == null) {
+      // No photo taken, so no photo location either.
+      if (wantsLocation) {
+        _cancelLocationRequest();
+        if (_activity.location?.source == LocationSource.photo) {
+          _setLocation(null);
+        }
+        setState(() => _preciseOff = false);
+      }
+      return;
+    }
+
+    final name = await widget.photos.save(shot);
+    if (!mounted) return;
+    _update((a) => a.withPhotos(kind, [...a.photos(kind), name]));
+  }
+
+  void _showCameraProblem(PlatformException e) {
+    if (e.code == 'camera_access_denied') {
+      _showSettingsDialog(
+        'Camera blocked',
+        'Camera access is turned off for this app. Allow it in Settings to '
+            'take photos.',
+        _gps.openAppSettings,
+      );
+    } else {
+      _showMessage('Could not open the camera: ${e.message ?? e.code}');
+    }
+  }
+
+  void _viewPhoto(PhotoKind kind, String name) {
+    showDialog<void>(
+      context: context,
+      builder: (context) => Dialog(
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: InteractiveViewer(
+                child: Image.file(
+                  widget.photos.file(name),
+                  errorBuilder: (_, _, _) => const Padding(
+                    padding: EdgeInsets.all(48),
+                    child: Icon(Icons.broken_image, size: 48),
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                        '${kind.label} · Activity Code: '
+                        '${_activity.activityCode}'),
+                  ),
+                  if (!_readOnly)
+                    TextButton.icon(
+                      onPressed: () {
+                        Navigator.pop(context);
+                        _deletePhoto(kind, name);
+                      },
+                      icon: const Icon(Icons.delete_outline),
+                      label: const Text('Delete'),
+                    ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Close'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _deletePhoto(PhotoKind kind, String name) async {
+    final ok = await _confirm(
+        'Delete photo?', 'The photo will be deleted from this phone.', 'Delete');
+    if (!ok || !mounted) return;
+    _update((a) =>
+        a.withPhotos(kind, [...a.photos(kind)]..remove(name)));
+    await widget.photos.delete([name]);
+  }
+
+  // ===================== Location =====================
+
+  void _setLocation(SiteLocation? location) =>
+      _update((a) => a.copyWith(location: location));
+
+  void _cancelLocationRequest() {
+    _locationRequest++;
+    if (mounted) setState(() => _locating = false);
+  }
+
+  /// Gets a fresh GPS fix and sets it as the activity's location.
+  Future<void> _captureLocation(LocationSource source) async {
+    final request = ++_locationRequest;
+    setState(() {
+      _locating = true;
+      _locationError = null;
+    });
+    try {
+      final fix = await _gps.getCurrent();
+      // Ignore the result if a pin was placed or the page closed meanwhile.
+      if (!mounted || request != _locationRequest) return;
+      final p = fix.position;
+      setState(() {
+        _locating = false;
+        _preciseOff = fix.preciseOff;
+      });
+      _setLocation(SiteLocation(
+        lat: p.latitude,
+        lng: p.longitude,
+        accuracy: p.accuracy,
+        capturedAt: p.timestamp.toLocal(),
+        source: source,
+      ));
+    } on LocationException catch (e) {
+      if (!mounted || request != _locationRequest) return;
+      setState(() {
+        _locating = false;
+        _locationError = e.message;
+      });
+      _showLocationProblem(e);
+    }
+  }
+
+  Future<bool> _confirmReplaceLocation() async {
+    if (_activity.location == null) return true;
+    return _confirm('Replace location?',
+        'This activity already has a location. Replace it?', 'Replace');
+  }
+
+  Future<void> _onCaptureLocation() async {
+    if (!await _confirmReplaceLocation() || !mounted) return;
+    _captureLocation(LocationSource.button);
+  }
+
+  Future<void> _onPinOnMap() async {
+    if (!await _confirmReplaceLocation() || !mounted) return;
+    final current = _activity.location;
+    final point = await showPinOnMapDialog(
+      context,
+      start: current == null ? null : LatLng(current.lat, current.lng),
+    );
+    if (point == null || !mounted) return;
+    _cancelLocationRequest();
+    setState(() {
+      _locationError = null;
+      _preciseOff = false;
+    });
+    _setLocation(SiteLocation(
+      lat: point.latitude,
+      lng: point.longitude,
+      accuracy: null, // Placed by hand.
+      capturedAt: DateTime.now(),
+      source: LocationSource.pin,
+    ));
+  }
+
+  void _showLocationProblem(LocationException e) {
+    switch (e.problem) {
+      case LocationProblem.deniedForever:
+        _showSettingsDialog('Location blocked', e.message, _gps.openAppSettings);
+      case LocationProblem.serviceOff:
+        _showSettingsDialog(
+            'Location is off', e.message, _gps.openLocationSettings);
+      default:
+        _showMessage(e.message);
+    }
+  }
+
+  // ===================== Dialogs =====================
+
+  Future<bool> _confirm(String title, String message, String yes) async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(yes),
+          ),
+        ],
+      ),
+    );
+    return result ?? false;
+  }
+
+  void _showSettingsDialog(
+      String title, String message, Future<bool> Function() openSettings) {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Not now'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.pop(context);
+              openSettings();
+            },
+            child: const Text('Open Settings'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showMessage(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
   // ===================== Details and submit =====================
 
   Future<void> _editDetails() async {
@@ -184,26 +493,10 @@ class _ActivityPageState extends State<ActivityPage>
   }
 
   Future<void> _submit() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Submit for approval?'),
-        content: const Text(
-          'After submitting, this activity can no longer be edited.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Submit'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
+    final ok = await _confirm('Submit for approval?',
+        'After submitting, this activity can no longer be edited.', 'Submit');
+    if (!ok || !mounted) return;
+    _cancelLocationRequest();
     final now = DateTime.now();
     _update((a) => a.copyWith(
           status: ActivityStatus.submitted,
@@ -239,7 +532,20 @@ class _ActivityPageState extends State<ActivityPage>
             updatedAt: DateTime.now(),
           )),
         ),
-      ActivitySection.images => const ImagesTab(),
+      ActivitySection.images => ImagesTab(
+          activity: a,
+          readOnly: _readOnly,
+          photoFile: widget.photos.file,
+          cameraOpen: _cameraOpen,
+          locating: _locating,
+          locationError: _locationError,
+          preciseOff: _preciseOff,
+          onTakePhoto: _takePhoto,
+          onViewPhoto: _viewPhoto,
+          onCaptureLocation: _onCaptureLocation,
+          onPinOnMap: _onPinOnMap,
+          onOpenSettings: _gps.openAppSettings,
+        ),
       ActivitySection.approval => ApprovalTab(activity: a, onSubmit: _submit),
     };
   }

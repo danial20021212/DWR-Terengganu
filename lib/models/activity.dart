@@ -1,5 +1,12 @@
 import '../data/reference_data.dart';
 import '../utils/format.dart';
+import 'site_location.dart';
+
+/// Most photos one activity can have, before and after together.
+const maxPhotosPerActivity = 20;
+
+// Says "leave as it is" for nullable values in copyWith.
+const _keep = Object();
 
 /// One daily work report activity: the main details plus the rows of each
 /// section. A draft can be opened and continued any number of times.
@@ -23,6 +30,9 @@ class Activity {
     this.equipment = const [],
     this.material = const [],
     this.generalRemarks = '',
+    this.beforePhotos = const [],
+    this.afterPhotos = const [],
+    this.location,
     this.approvalLog = const [],
     this.status = ActivityStatus.draft,
     this.submittedAt,
@@ -59,6 +69,14 @@ class Activity {
   final List<ResourceRow> equipment;
   final List<ResourceRow> material;
   final String generalRemarks;
+
+  /// Photo file names (see PhotoStore), oldest first.
+  final List<String> beforePhotos;
+  final List<String> afterPhotos;
+
+  /// Where the work was done. The first photo records it, or the worker
+  /// captures or pins it in the Image tab.
+  final SiteLocation? location;
 
   /// Filled by the server as approvers sign. Empty on the phone for now.
   final List<ApprovalLogEntry> approvalLog;
@@ -98,17 +116,14 @@ class Activity {
         ActivitySection.labour => labour.length,
         ActivitySection.equipment => equipment.length,
         ActivitySection.material => material.length,
-        ActivitySection.remarks ||
-        ActivitySection.images ||
-        ActivitySection.approval =>
-          null,
+        ActivitySection.images => beforePhotos.length + afterPhotos.length,
+        ActivitySection.remarks || ActivitySection.approval => null,
       };
 
   /// Whether the worker has put something in this section.
   bool isFilled(ActivitySection section) => switch (section) {
         ActivitySection.remarks => generalRemarks.trim().isNotEmpty,
         ActivitySection.approval => isSubmitted,
-        ActivitySection.images => false, // Not built yet.
         _ => (rowCount(section) ?? 0) > 0,
       };
 
@@ -119,7 +134,20 @@ class Activity {
         if (activityCode.isEmpty) 'Choose the activity (Edit Details).',
         if (accomplishments.isEmpty) 'Add at least one accomplishment.',
         if (labour.isEmpty) 'Add at least one labour row.',
+        if (location == null) 'Add the location (Image tab).',
       ];
+
+  List<String> photos(PhotoKind kind) => switch (kind) {
+        PhotoKind.before => beforePhotos,
+        PhotoKind.after => afterPhotos,
+      };
+
+  Activity withPhotos(PhotoKind kind, List<String> names) => switch (kind) {
+        PhotoKind.before => copyWith(beforePhotos: names),
+        PhotoKind.after => copyWith(afterPhotos: names),
+      };
+
+  List<String> get allPhotos => [...beforePhotos, ...afterPhotos];
 
   Activity copyWith({
     DateTime? updatedAt,
@@ -132,6 +160,9 @@ class Activity {
     List<ResourceRow>? equipment,
     List<ResourceRow>? material,
     String? generalRemarks,
+    List<String>? beforePhotos,
+    List<String>? afterPhotos,
+    Object? location = _keep,
     ActivityStatus? status,
     DateTime? submittedAt,
     ActivitySection? lastSection,
@@ -155,6 +186,11 @@ class Activity {
       equipment: equipment ?? this.equipment,
       material: material ?? this.material,
       generalRemarks: generalRemarks ?? this.generalRemarks,
+      beforePhotos: beforePhotos ?? this.beforePhotos,
+      afterPhotos: afterPhotos ?? this.afterPhotos,
+      location: identical(location, _keep)
+          ? this.location
+          : location as SiteLocation?,
       approvalLog: approvalLog,
       status: status ?? this.status,
       submittedAt: submittedAt ?? this.submittedAt,
@@ -164,29 +200,16 @@ class Activity {
 
   /// Takes the main details (date, RMU, crew, activity) from [other] and
   /// keeps everything else.
-  Activity withDetailsOf(Activity other) => Activity(
-        id: id,
-        userId: userId,
-        createdAt: createdAt,
-        updatedAt: updatedAt,
+  Activity withDetailsOf(Activity other) => copyWith(
         date: other.date,
-        rmuCode: other.rmuCode,
-        rmuName: other.rmuName,
-        division: other.division,
-        package: other.package,
+        rmu: Rmu(
+          name: other.rmuName,
+          code: other.rmuCode,
+          division: other.division,
+          package: other.package,
+        ),
         crewName: other.crewName,
-        activityCode: other.activityCode,
-        activityDescription: other.activityDescription,
-        sn: sn,
-        accomplishments: accomplishments,
-        labour: labour,
-        equipment: equipment,
-        material: material,
-        generalRemarks: generalRemarks,
-        approvalLog: approvalLog,
-        status: status,
-        submittedAt: submittedAt,
-        lastSection: lastSection,
+        activity: CodedItem(other.activityCode, other.activityDescription),
       );
 
   /// The rows of one of the labour, equipment or material sections.
@@ -224,6 +247,9 @@ class Activity {
         'equipment': [for (final r in equipment) r.toJson()],
         'material': [for (final r in material) r.toJson()],
         'generalRemarks': generalRemarks,
+        'beforePhotos': beforePhotos,
+        'afterPhotos': afterPhotos,
+        'location': location?.toJson(),
         'approvalLog': [for (final e in approvalLog) e.toJson()],
         'status': status.name,
         'submittedAt': submittedAt?.toUtc().toIso8601String(),
@@ -235,6 +261,8 @@ class Activity {
           for (final e in (json[key] as List? ?? const []))
             read(e as Map<String, dynamic>),
         ];
+    List<String> names(String key) =>
+        [for (final e in (json[key] as List? ?? const [])) e as String];
     final created = DateTime.parse(json['createdAt'] as String);
     return Activity(
       id: json['id'] as String,
@@ -255,6 +283,11 @@ class Activity {
       equipment: list('equipment', ResourceRow.fromJson),
       material: list('material', ResourceRow.fromJson),
       generalRemarks: json['generalRemarks'] as String? ?? '',
+      beforePhotos: names('beforePhotos'),
+      afterPhotos: names('afterPhotos'),
+      location: json['location'] == null
+          ? null
+          : SiteLocation.fromJson(json['location'] as Map<String, dynamic>),
       approvalLog: list('approvalLog', ApprovalLogEntry.fromJson),
       status: ActivityStatus.values.asNameMap()[json['status']] ??
           ActivityStatus.draft,
@@ -285,17 +318,15 @@ enum ActivitySection {
 
   const ActivitySection(this.label);
   final String label;
+}
 
-  /// The sections the worker fills in, shown as progress on the draft list.
-  static const fillable = [accomplishment, labour, equipment, material, remarks];
+/// Before and after photos of the work.
+enum PhotoKind {
+  before('Before'),
+  after('After');
 
-  /// A short name for the progress chips.
-  String get shortLabel => switch (this) {
-        accomplishment => 'Accomplish.',
-        equipment => 'Equipment',
-        remarks => 'Remarks',
-        _ => label,
-      };
+  const PhotoKind(this.label);
+  final String label;
 }
 
 /// Labour, equipment and material rows are the same shape.

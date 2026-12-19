@@ -1,8 +1,13 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../models/activity.dart';
 import '../models/app_user.dart';
 import '../services/activity_store.dart';
+import '../services/location_service.dart';
+import '../services/photo_store.dart';
 import '../utils/format.dart';
 import 'activity_details_page.dart';
 import 'activity_page.dart';
@@ -13,12 +18,17 @@ class ActivitiesPage extends StatefulWidget {
     super.key,
     required this.user,
     required this.store,
+    required this.photos,
+    required this.locationService,
     required this.onLogout,
   });
 
   final AppUser user;
   final ActivityStore store;
-  final VoidCallback onLogout;
+  final PhotoStore photos;
+  final LocationService locationService;
+  /// Signs out, after the worker confirmed.
+  final Future<void> Function() onLogout;
 
   @override
   State<ActivitiesPage> createState() => _ActivitiesPageState();
@@ -31,7 +41,53 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
   @override
   void initState() {
     super.initState();
-    _reload();
+    _start();
+  }
+
+  Future<void> _start() async {
+    await _reload();
+    await _recoverPhoto();
+  }
+
+  /// Android only: if the app was closed while the camera was open, attach
+  /// the photo that was taken to its activity and open it.
+  Future<void> _recoverPhoto() async {
+    final pending = await widget.photos.loadPending();
+    if (pending == null) return;
+    final names = <String>[];
+    if (Platform.isAndroid) {
+      try {
+        final lost = await ImagePicker().retrieveLostData();
+        final files = lost.files ?? [if (lost.file != null) lost.file!];
+        for (final file in files) {
+          names.add(await widget.photos.save(file));
+        }
+      } catch (_) {
+        // Nothing to recover.
+      }
+    }
+    await widget.photos.clearPending();
+    // A photo taken by another account is not given to this one.
+    if (names.isEmpty || pending.userId != widget.user.id) return;
+    final activity =
+        _all.where((a) => a.id == pending.activityId && a.isDraft).firstOrNull;
+    if (activity == null) {
+      await widget.photos.delete(names);
+      return;
+    }
+    final kind = pending.kind;
+    final updated = activity
+        .withPhotos(kind, [...activity.photos(kind), ...names])
+        .copyWith(
+          updatedAt: DateTime.now(),
+          lastSection: ActivitySection.images,
+        );
+    await widget.store.save(updated);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('The photo you took was added to its activity.'),
+    ));
+    await _open(updated, locateNow: updated.location == null);
   }
 
   Future<void> _reload() async {
@@ -54,19 +110,48 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
     await _open(created);
   }
 
-  Future<void> _open(Activity activity) async {
+  /// [locateNow]: start getting the GPS location as the page opens (after
+  /// a photo was recovered, since its location request was lost).
+  Future<void> _open(Activity activity, {bool locateNow = false}) async {
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
         builder: (_) => ActivityPage(
           user: widget.user,
           store: widget.store,
+          photos: widget.photos,
+          locationService: widget.locationService,
           activity: activity,
+          locateNow: locateNow,
         ),
       ),
     );
     // Show what was changed there.
     await _reload();
+  }
+
+  Future<void> _logout() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Log out?'),
+        content: const Text(
+          'Your drafts stay on this phone and come back when you sign in '
+          'again. Signing in needs an internet connection.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Log out'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await widget.onLogout();
   }
 
   Future<void> _delete(Activity activity) async {
@@ -95,6 +180,7 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
     );
     if (ok != true) return;
     await widget.store.delete(activity.id);
+    await widget.photos.delete(activity.allPhotos);
     await _reload();
   }
 
@@ -121,7 +207,7 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
           ),
           actions: [
             TextButton.icon(
-              onPressed: widget.onLogout,
+              onPressed: _logout,
               icon: const Icon(Icons.logout),
               label: const Text('Logout'),
             ),
@@ -260,18 +346,6 @@ class _ActivityCard extends StatelessWidget {
                         style: theme.textTheme.bodyMedium,
                         overflow: TextOverflow.ellipsis),
                     const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final section in ActivitySection.fillable)
-                          _SectionChip(
-                            label: section.shortLabel,
-                            filled: a.isFilled(section),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
                     Row(
                       children: [
                         activityStatusChip(a),
@@ -293,38 +367,6 @@ class _ActivityCard extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// A small marker showing whether a section has been filled in.
-class _SectionChip extends StatelessWidget {
-  const _SectionChip({required this.label, required this.filled});
-  final String label;
-  final bool filled;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final color = filled ? Colors.green.shade700 : colors.outline;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: filled ? Colors.green.shade50 : null,
-        border: Border.all(color: color),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(filled ? Icons.check : Icons.circle_outlined,
-              size: 14, color: color),
-          const SizedBox(width: 4),
-          Text(label,
-              style: Theme.of(context).textTheme.labelSmall
-                  ?.copyWith(color: color)),
-        ],
       ),
     );
   }

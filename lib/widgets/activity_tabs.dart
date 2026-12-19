@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
 import '../data/reference_data.dart';
 import '../models/activity.dart';
 import '../utils/format.dart';
+import 'location_box.dart';
+import 'location_map.dart';
 
 /// The scrolling body of one tab, under the activity page's header.
 /// Works with the page's NestedScrollView, so the pinned tab bar never
@@ -428,22 +431,171 @@ class _RemarksTabState extends State<RemarksTab> {
 
 // ===================== Images =====================
 
+/// Before and after photos, and the activity's location. The page owns the
+/// camera and GPS work, so it carries on when the worker switches tabs.
 class ImagesTab extends StatelessWidget {
-  const ImagesTab({super.key});
+  const ImagesTab({
+    super.key,
+    required this.activity,
+    required this.readOnly,
+    required this.photoFile,
+    required this.cameraOpen,
+    required this.locating,
+    required this.locationError,
+    required this.preciseOff,
+    required this.onTakePhoto,
+    required this.onViewPhoto,
+    required this.onCaptureLocation,
+    required this.onPinOnMap,
+    required this.onOpenSettings,
+  });
+
+  final Activity activity;
+  final bool readOnly;
+  final File Function(String name) photoFile;
+  final bool cameraOpen;
+  final bool locating;
+  final String? locationError;
+  final bool preciseOff;
+  final ValueChanged<PhotoKind> onTakePhoto;
+  final void Function(PhotoKind kind, String name) onViewPhoto;
+  final VoidCallback onCaptureLocation;
+  final VoidCallback onPinOnMap;
+  final VoidCallback onOpenSettings;
 
   @override
   Widget build(BuildContext context) {
-    return const TabScroll(
+    final location = activity.location;
+    final theme = Theme.of(context);
+    return TabScroll(
       name: 'images',
       slivers: [
-        _Empty(
-          'Photos come here soon.',
-          hint: 'Before and after photos, with the GPS location, will be '
-              'taken in this tab. For now, use Site report at the bottom of '
-              'the home page.',
-          icon: Icons.photo_camera_outlined,
+        for (final kind in PhotoKind.values)
+          SliverToBoxAdapter(child: _photoSection(context, kind)),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                LocationBox(
+                  location: location,
+                  locating: locating,
+                  error: locationError,
+                  preciseOff: preciseOff,
+                  onOpenSettings: onOpenSettings,
+                ),
+                if (location != null) ...[
+                  const SizedBox(height: 8),
+                  LocationMap(lat: location.lat, lng: location.lng),
+                ],
+                if (!readOnly) ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: locating ? null : onCaptureLocation,
+                          icon: const Icon(Icons.my_location),
+                          label: const Text('Capture Location'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: onPinOnMap,
+                          icon: const Icon(Icons.push_pin),
+                          label: const Text('Pin on Map'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (location == null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        'The first photo also records the GPS location.',
+                        style: theme.textTheme.bodySmall,
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
         ),
       ],
+    );
+  }
+
+  Widget _photoSection(BuildContext context, PhotoKind kind) {
+    final names = activity.photos(kind);
+    final theme = Theme.of(context);
+    final full = activity.allPhotos.length >= maxPhotosPerActivity;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text('${kind.label} (${names.length})',
+                    style: theme.textTheme.titleMedium),
+              ),
+              if (!readOnly)
+                FilledButton.tonalIcon(
+                  onPressed: cameraOpen || full ? null : () => onTakePhoto(kind),
+                  icon: const Icon(Icons.photo_camera),
+                  label: Text('${kind.label} photo'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (names.isEmpty)
+            Text(
+              readOnly ? 'No photos.' : 'No ${kind.label.toLowerCase()} '
+                  'photos yet.',
+              style: theme.textTheme.bodyMedium
+                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            )
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final name in names)
+                  GestureDetector(
+                    onTap: () => onViewPhoto(kind, name),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: Image.file(
+                        photoFile(name),
+                        width: 96,
+                        height: 96,
+                        fit: BoxFit.cover,
+                        cacheWidth: 288, // A small decode keeps memory low.
+                        errorBuilder: (_, _, _) => Container(
+                          width: 96,
+                          height: 96,
+                          color: Colors.black12,
+                          child: const Icon(Icons.broken_image),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          if (full && !readOnly)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                'An activity can have at most $maxPhotosPerActivity photos.',
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -509,7 +661,9 @@ class ApprovalTab extends StatelessWidget {
                         Text('Before you submit',
                             style: theme.textTheme.titleMedium),
                         const SizedBox(height: 4),
-                        for (final item in missing) check(false, item),
+                        // Rows, photos and location have their own lines below.
+                        for (final item in missing)
+                          if (item.contains('Edit Details')) check(false, item),
                         check(activity.accomplishments.isNotEmpty,
                             count(activity.accomplishments.length,
                                 'accomplishment', 'accomplishments')),
@@ -523,6 +677,13 @@ class ApprovalTab extends StatelessWidget {
                         check(activity.material.isNotEmpty,
                             count(activity.material.length, 'material row',
                                 'material rows'),
+                            optional: true),
+                        check(activity.location != null,
+                            activity.location == null
+                                ? 'No location'
+                                : 'Location added'),
+                        check(activity.allPhotos.isNotEmpty,
+                            count(activity.allPhotos.length, 'photo', 'photos'),
                             optional: true),
                         check(activity.generalRemarks.trim().isNotEmpty,
                             activity.generalRemarks.trim().isEmpty

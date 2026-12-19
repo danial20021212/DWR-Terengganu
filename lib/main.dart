@@ -1,43 +1,34 @@
 import 'package:flutter/material.dart';
 
 import 'config/api_config.dart';
-import 'screens/home_shell.dart';
+import 'screens/activities_page.dart';
 import 'screens/login_page.dart';
 import 'services/activity_store.dart';
-import 'services/api_client.dart';
 import 'services/auth_api.dart';
 import 'services/auth_service.dart';
 import 'services/location_service.dart';
-import 'services/report_api.dart';
-import 'services/report_store.dart';
-import 'services/report_uploader.dart';
+import 'services/photo_store.dart';
 import 'services/session_store.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final store = ReportStore();
-  await store.init();
+  final photos = PhotoStore();
+  await photos.init();
 
   final sessions = SessionStore();
   await sessions.clearIfFreshInstall();
   final auth = AuthService(
     api: AuthApi(config: ApiConfig.current),
     store: sessions,
-    onSignedIn: (user) => store.claimUnownedReports(user.id),
+    onSignedIn: (_) async {},
   );
   // Only reads the device, so a signed-in user gets in even offline.
   await auth.load();
 
-  final uploader = ReportUploader(
-    api: ReportApi(ApiClient(config: ApiConfig.current)),
-    store: store,
-  );
-
   runApp(SiteReportApp(
     auth: auth,
-    store: store,
     activityStore: ActivityStore(),
-    uploader: uploader,
+    photos: photos,
     locationService: LocationService(),
   ));
 }
@@ -46,16 +37,14 @@ class SiteReportApp extends StatefulWidget {
   const SiteReportApp({
     super.key,
     required this.auth,
-    required this.store,
     required this.activityStore,
-    required this.uploader,
+    required this.photos,
     required this.locationService,
   });
 
   final AuthService auth;
-  final ReportStore store;
   final ActivityStore activityStore;
-  final ReportUploader uploader;
+  final PhotoStore photos;
   final LocationService locationService;
 
   @override
@@ -100,15 +89,14 @@ class _SiteReportAppState extends State<SiteReportApp>
               configError: ApiConfig.current.error,
             );
           }
-          return HomeShell(
-            // A different user gets fresh pages with their own reports.
+          return ActivitiesPage(
+            // A different user gets a fresh page with their own activities.
             key: ValueKey(user.id),
             user: user,
-            auth: widget.auth,
-            store: widget.store,
-            activityStore: widget.activityStore,
-            uploader: widget.uploader,
+            store: widget.activityStore,
+            photos: widget.photos,
             locationService: widget.locationService,
+            onLogout: widget.auth.signOut,
           );
         },
       ),

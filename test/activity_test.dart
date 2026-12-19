@@ -1,11 +1,15 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dwr_terengganu/data/reference_data.dart';
 import 'package:dwr_terengganu/models/activity.dart';
 import 'package:dwr_terengganu/models/app_user.dart';
+import 'package:dwr_terengganu/models/site_location.dart';
 import 'package:dwr_terengganu/screens/activities_page.dart';
 import 'package:dwr_terengganu/screens/activity_page.dart';
 import 'package:dwr_terengganu/services/activity_store.dart';
+import 'package:dwr_terengganu/services/location_service.dart';
+import 'package:dwr_terengganu/services/photo_store.dart';
 import 'package:dwr_terengganu/utils/format.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -19,6 +23,8 @@ Activity sample({
   List<ResourceRow> labour = const [],
   ActivitySection lastSection = ActivitySection.accomplishment,
   DateTime? updatedAt,
+  SiteLocation? location,
+  List<String> beforePhotos = const [],
 }) {
   final mukah = rmuByCode('304')!;
   return Activity(
@@ -37,8 +43,37 @@ Activity sample({
     accomplishments: accomplishments,
     labour: labour,
     lastSection: lastSection,
+    location: location,
+    beforePhotos: beforePhotos,
   );
 }
+
+final site = SiteLocation(
+  lat: 2.9,
+  lng: 112.1,
+  accuracy: 8,
+  capturedAt: DateTime.utc(2026, 12, 18, 1, 30),
+  source: LocationSource.photo,
+);
+
+late Directory photoFolder;
+late PhotoStore photos;
+
+ActivityPage page(ActivityStore store, Activity activity) => ActivityPage(
+      user: user,
+      store: store,
+      photos: photos,
+      locationService: LocationService(),
+      activity: activity,
+    );
+
+ActivitiesPage listPage(ActivityStore store) => ActivitiesPage(
+      user: user,
+      store: store,
+      photos: photos,
+      locationService: LocationService(),
+      onLogout: () async {},
+    );
 
 const route = AccomplishmentRow(
   id: 'r1',
@@ -80,6 +115,13 @@ Future<void> chooseFromDropdown(
 }
 
 void main() {
+  setUpAll(() async {
+    photoFolder = await Directory.systemTemp.createTemp('dwr_photos');
+    photos = PhotoStore(storage: MemoryTextStorage());
+    await photos.init(folder: photoFolder);
+  });
+  tearDownAll(() => photoFolder.delete(recursive: true));
+
   group('Dates', () {
     test('ISO week numbers match the web system', () {
       expect(isoWeek(DateTime(2026, 12, 18)), 51);
@@ -113,7 +155,12 @@ void main() {
         accomplishments: const [route],
         labour: const [driver],
         lastSection: ActivitySection.labour,
-      ).copyWith(generalRemarks: '1. PREMIX=9000KG');
+        location: site,
+        beforePhotos: const ['photo_1.jpg'],
+      ).copyWith(
+        generalRemarks: '1. PREMIX=9000KG',
+        afterPhotos: const ['photo_2.jpg'],
+      );
       final copy = Activity.fromJson(
           jsonDecode(jsonEncode(a.toJson())) as Map<String, dynamic>);
 
@@ -125,15 +172,32 @@ void main() {
       expect(copy.generalRemarks, '1. PREMIX=9000KG');
       expect(copy.lastSection, ActivitySection.labour);
       expect(copy.isDraft, isTrue);
+      expect(copy.beforePhotos, ['photo_1.jpg']);
+      expect(copy.afterPhotos, ['photo_2.jpg']);
+      expect(copy.location!.source, LocationSource.photo);
+      expect(copy.location!.accuracy, 8);
+      expect(copy.rowCount(ActivitySection.images), 2);
     });
 
-    test('needs an accomplishment and a labour row to submit', () {
-      expect(sample().missingForSubmit, hasLength(2));
-      expect(sample(accomplishments: const [route]).missingForSubmit,
-          ['Add at least one labour row.']);
+    test('location can be cleared, and is kept otherwise', () {
+      final a = sample(location: site);
+      expect(a.copyWith(crewName: 'B').location, isNotNull);
+      expect(a.copyWith(location: null).location, isNull);
+    });
+
+    test('needs an accomplishment, a labour row and a location to submit',
+        () {
+      expect(sample().missingForSubmit, hasLength(3));
       expect(
           sample(accomplishments: const [route], labour: const [driver])
               .missingForSubmit,
+          ['Add the location (Image tab).']);
+      expect(
+          sample(
+            accomplishments: const [route],
+            labour: const [driver],
+            location: site,
+          ).missingForSubmit,
           isEmpty);
     });
 
@@ -174,13 +238,35 @@ void main() {
     });
   });
 
+  group('PhotoStore', () {
+    test('remembers which activity the camera was opened for', () async {
+      final store = PhotoStore(storage: MemoryTextStorage());
+      await store.init(folder: photoFolder);
+      expect(await store.loadPending(), isNull);
+      await store.savePending(const PendingShot(
+          userId: 7, activityId: 'a1', kind: PhotoKind.after));
+      final pending = await store.loadPending();
+      expect(pending!.activityId, 'a1');
+      expect(pending.kind, PhotoKind.after);
+      await store.clearPending();
+      expect(await store.loadPending(), isNull);
+    });
+
+    test('deletes photo files, skipping missing ones', () async {
+      final file = File('${photoFolder.path}/photo_del.jpg');
+      await file.writeAsBytes([1, 2, 3]);
+      await photos.delete(['photo_del.jpg', 'photo_gone.jpg']);
+      expect(await file.exists(), isFalse);
+    });
+  });
+
   group('Screens', () {
     testWidgets('create an activity, add a row, see it in drafts',
         (tester) async {
       phoneScreen(tester);
       final store = ActivityStore(storage: MemoryTextStorage());
       await tester.pumpWidget(MaterialApp(
-        home: ActivitiesPage(user: user, store: store, onLogout: () {}),
+        home: listPage(store),
       ));
       await tester.pumpAndSettle();
       expect(find.text('No drafts.'), findsOneWidget);
@@ -222,6 +308,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Drafts (1)'), findsOneWidget);
       expect(find.textContaining('Mukah · test'), findsOneWidget);
+      // No section chips on the card.
+      expect(find.text('Accomplish.'), findsNothing);
     });
 
     testWidgets('a draft reopens on the tab it was left on', (tester) async {
@@ -230,7 +318,7 @@ void main() {
       final a = sample(labour: const [driver], lastSection: ActivitySection.labour);
       await store.save(a);
       await tester.pumpWidget(MaterialApp(
-        home: ActivityPage(user: user, store: store, activity: a),
+        home: page(store, a),
       ));
       await tester.pumpAndSettle();
 
@@ -244,7 +332,7 @@ void main() {
       final a = sample(lastSection: ActivitySection.remarks);
       await store.save(a);
       await tester.pumpWidget(MaterialApp(
-        home: ActivityPage(user: user, store: store, activity: a),
+        home: page(store, a),
       ));
       await tester.pumpAndSettle();
 
@@ -266,8 +354,7 @@ void main() {
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute<void>(
-                builder: (_) =>
-                    ActivityPage(user: user, store: store, activity: a),
+                builder: (_) => page(store, a),
               ),
             ),
             child: const Text('open'),
@@ -293,15 +380,19 @@ void main() {
       final a = sample(
         accomplishments: const [route],
         labour: const [driver],
+        location: site,
         lastSection: ActivitySection.approval,
       );
       await store.save(a);
       await tester.pumpWidget(MaterialApp(
-        home: ActivityPage(user: user, store: store, activity: a),
+        home: page(store, a),
       ));
       await tester.pumpAndSettle();
       expect(find.text('Edit Details'), findsOneWidget);
 
+      // Scroll up the way a finger would, past the details card.
+      await tester.drag(find.text('Before you submit'), const Offset(0, -300));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Submit for approval'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Submit'));
@@ -320,7 +411,7 @@ void main() {
       final store = ActivityStore(storage: MemoryTextStorage());
       final a = sample(lastSection: ActivitySection.approval);
       await tester.pumpWidget(MaterialApp(
-        home: ActivityPage(user: user, store: store, activity: a),
+        home: page(store, a),
       ));
       await tester.pumpAndSettle();
 
@@ -328,7 +419,56 @@ void main() {
           of: find.text('Submit for approval'),
           matching: find.byWidgetPredicate((w) => w is FilledButton)));
       expect(button.onPressed, isNull);
-      expect(find.text('Add at least one labour row.'), findsOneWidget);
+      expect(find.text('No labour rows'), findsOneWidget);
+      expect(find.text('No location'), findsOneWidget);
+    });
+
+    testWidgets('Image tab shows photos and the location', (tester) async {
+      phoneScreen(tester);
+      final store = ActivityStore(storage: MemoryTextStorage());
+      final a = sample(
+        location: site,
+        beforePhotos: const ['photo_a.jpg'],
+        lastSection: ActivitySection.images,
+      );
+      await store.save(a);
+      await tester.pumpWidget(MaterialApp(home: page(store, a)));
+      await tester.pump();
+
+      expect(find.text('Before (1)'), findsOneWidget);
+      expect(find.text('After (0)'), findsOneWidget);
+      expect(find.text('Before photo'), findsOneWidget);
+      expect(find.text('After photo'), findsOneWidget);
+      expect(find.text('Capture Location'), findsOneWidget);
+      expect(find.text('Pin on Map'), findsOneWidget);
+      expect(find.text('2.900000'), findsOneWidget); // Lat in the box.
+      expect(find.byType(Image), findsOneWidget);
+    });
+
+    testWidgets('a photo can be deleted from the viewer', (tester) async {
+      phoneScreen(tester);
+      final store = ActivityStore(storage: MemoryTextStorage());
+      final a = sample(
+        beforePhotos: const ['photo_b.jpg'],
+        lastSection: ActivitySection.images,
+      );
+      await store.save(a);
+      await tester.pumpWidget(MaterialApp(home: page(store, a)));
+      await tester.pump();
+
+      await tester.tap(find.byType(Image));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Before · Activity Code: 3018'), findsOneWidget);
+      await tester.tap(find.text('Delete'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.text('Before (0)'), findsOneWidget);
+      expect((await store.load(user.id)).single.beforePhotos, isEmpty);
     });
   });
 }
