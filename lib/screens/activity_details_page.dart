@@ -5,7 +5,8 @@ import '../models/activity.dart';
 import '../models/app_user.dart';
 import '../utils/format.dart';
 
-/// The main details of an activity: date, RMU, crew and activity code.
+/// The main details of an activity: date, RMU and crew. The activity code
+/// is chosen on each accomplishment row.
 /// With no [activity] it creates a new one; otherwise it edits that one.
 /// Pops with the new or changed activity, or null if cancelled.
 class ActivityDetailsPage extends StatefulWidget {
@@ -23,8 +24,6 @@ class _ActivityDetailsPageState extends State<ActivityDetailsPage> {
   late final Activity? _old = widget.activity;
   late DateTime _date = _old?.date ?? malaysiaToday();
   late Rmu? _rmu = rmuByCode(_old?.rmuCode);
-  late CodedItem? _activityCode =
-      itemByCode(activityCodes, _old?.activityCode);
   late final _crew =
       TextEditingController(text: _old?.crewName ?? widget.user.name);
 
@@ -34,8 +33,7 @@ class _ActivityDetailsPageState extends State<ActivityDetailsPage> {
       ? true
       : _date != _old!.date ||
           _rmu?.code != _old.rmuCode ||
-          _crew.text.trim() != _old.crewName ||
-          _activityCode?.code != _old.activityCode;
+          _crew.text.trim() != _old.crewName;
 
   @override
   void dispose() {
@@ -71,15 +69,12 @@ class _ActivityDetailsPageState extends State<ActivityDetailsPage> {
             division: _rmu!.division,
             package: _rmu!.package,
             crewName: crew,
-            activityCode: _activityCode!.code,
-            activityDescription: _activityCode!.description,
           )
         : _old!.copyWith(
             updatedAt: now,
             date: _date,
             rmu: _rmu,
             crewName: crew,
-            activity: _activityCode,
           );
     Navigator.pop(context, result);
   }
@@ -119,11 +114,9 @@ class _ActivityDetailsPageState extends State<ActivityDetailsPage> {
 
   @override
   Widget build(BuildContext context) {
-    // If the code lists changed since the activity was made, its old RMU or
-    // activity is no longer in the list; say so instead of losing it.
+    // If the code list changed since the activity was made, its old RMU is
+    // no longer in the list; say so instead of losing it.
     final lostRmu = !_isNew && _rmu == null && _old!.rmuCode.isNotEmpty;
-    final lostActivity =
-        !_isNew && _activityCode == null && _old!.activityCode.isNotEmpty;
 
     return PopScope(
       canPop: false,
@@ -200,28 +193,6 @@ class _ActivityDetailsPageState extends State<ActivityDetailsPage> {
                     if (t.contains('/')) return 'Can\'t contain /';
                     return null;
                   },
-                ),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<CodedItem>(
-                  initialValue: _activityCode,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    labelText: 'Activity *',
-                    border: const OutlineInputBorder(),
-                    helperText: lostActivity
-                        ? 'Was ${_old.activityLabel}, no longer in the '
-                            'list. Choose again.'
-                        : null,
-                  ),
-                  items: [
-                    for (final item in activityCodes)
-                      DropdownMenuItem(
-                        value: item,
-                        child: Text(item.label, overflow: TextOverflow.ellipsis),
-                      ),
-                  ],
-                  validator: (v) => v == null ? 'Choose the activity' : null,
-                  onChanged: (item) => setState(() => _activityCode = item),
                 ),
                 const SizedBox(height: 16),
                 Text(

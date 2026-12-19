@@ -197,7 +197,7 @@ class AccomplishmentTab extends StatelessWidget {
           _Empty(
             'No accomplishment yet.',
             hint: readOnly ? null : 'Tap Add accomplishment to add the work '
-                'done: route, chainage and quantity.',
+                'done: activity, route, chainage and quantity.',
             icon: Icons.checklist,
           )
         else
@@ -236,6 +236,7 @@ class _AccomplishmentDetails extends StatelessWidget {
       if (row.depart.isNotEmpty) row.depart,
     ].join(' - ');
     final lines = [
+      'Route ${row.routeNo}',
       if (row.chainage.isNotEmpty) 'Chainage ${row.chainage}',
       [
         if (row.siteRef.isNotEmpty) 'Site ref ${row.siteRef}',
@@ -254,7 +255,16 @@ class _AccomplishmentDetails extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Route ${row.routeNo}', style: theme.textTheme.titleMedium),
+                Text(
+                  row.activityCode.isEmpty
+                      ? 'Activity not chosen'
+                      : row.activityLabel,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: row.activityCode.isEmpty
+                        ? theme.colorScheme.error
+                        : null,
+                  ),
+                ),
                 for (final line in lines)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
@@ -661,9 +671,9 @@ class ApprovalTab extends StatelessWidget {
                         Text('Before you submit',
                             style: theme.textTheme.titleMedium),
                         const SizedBox(height: 4),
-                        // Rows, photos and location have their own lines below.
+                        // The "Add ..." items have their own lines below.
                         for (final item in missing)
-                          if (item.contains('Edit Details')) check(false, item),
+                          if (!item.startsWith('Add ')) check(false, item),
                         check(activity.accomplishments.isNotEmpty,
                             count(activity.accomplishments.length,
                                 'accomplishment', 'accomplishments')),

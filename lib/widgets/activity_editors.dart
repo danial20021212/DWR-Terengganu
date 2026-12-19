@@ -32,10 +32,13 @@ Future<RowEdit<T>?> _showEditor<T>(BuildContext context, Widget editor) {
   );
 }
 
+/// [startActivity]: the activity a new row starts with (the last row's).
 Future<RowEdit<AccomplishmentRow>?> showAccomplishmentEditor(
         BuildContext context,
-        {AccomplishmentRow? row}) =>
-    _showEditor(context, _AccomplishmentEditor(row: row));
+        {AccomplishmentRow? row,
+        String? startActivity}) =>
+    _showEditor(context,
+        _AccomplishmentEditor(row: row, startActivity: startActivity));
 
 Future<RowEdit<ResourceRow>?> showResourceEditor(
         BuildContext context, ResourceKind kind,
@@ -119,8 +122,9 @@ const _gap = SizedBox(height: 12, width: 12);
 // ===================== Accomplishment =====================
 
 class _AccomplishmentEditor extends StatefulWidget {
-  const _AccomplishmentEditor({this.row});
+  const _AccomplishmentEditor({this.row, this.startActivity});
   final AccomplishmentRow? row;
+  final String? startActivity;
 
   @override
   State<_AccomplishmentEditor> createState() => _AccomplishmentEditorState();
@@ -128,6 +132,8 @@ class _AccomplishmentEditor extends StatefulWidget {
 
 class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
   final _form = GlobalKey<FormState>();
+  late CodedItem? _activity = itemByCode(
+      activityCodes, widget.row?.activityCode ?? widget.startActivity);
   late final _route = TextEditingController(text: widget.row?.routeNo);
   late final _from = TextEditingController(text: widget.row?.chainageFrom);
   late final _to = TextEditingController(text: widget.row?.chainageTo);
@@ -219,6 +225,8 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
       context,
       RowEdit.saved(AccomplishmentRow(
         id: widget.row?.id ?? newId(),
+        activityCode: _activity!.code,
+        activityDescription: _activity!.description,
         routeNo: _route.text.trim(),
         chainageFrom: _from.text.trim(),
         chainageTo: _to.text.trim(),
@@ -271,6 +279,30 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
           ? null
           : () => Navigator.pop(context, const RowEdit<AccomplishmentRow>.deleted()),
       children: [
+        DropdownButtonFormField<CodedItem>(
+          initialValue: _activity,
+          isExpanded: true,
+          decoration: InputDecoration(
+            labelText: 'Activity *',
+            border: const OutlineInputBorder(),
+            // A code that is no longer in the list is shown, not lost.
+            helperText: _activity == null &&
+                    (widget.row?.activityCode ?? '').isNotEmpty
+                ? 'Was ${widget.row!.activityLabel}, no longer in the list. '
+                    'Choose again.'
+                : null,
+          ),
+          items: [
+            for (final item in activityCodes)
+              DropdownMenuItem(
+                value: item,
+                child: Text(item.label, overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          validator: (v) => v == null ? 'Choose the activity' : null,
+          onChanged: (item) => setState(() => _activity = item),
+        ),
+        _gap,
         TextFormField(
           controller: _route,
           decoration: const InputDecoration(

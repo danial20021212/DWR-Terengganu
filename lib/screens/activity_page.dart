@@ -113,7 +113,12 @@ class _ActivityPageState extends State<ActivityPage>
   // ===================== Rows =====================
 
   Future<void> _editAccomplishment([AccomplishmentRow? row]) async {
-    final result = await showAccomplishmentEditor(context, row: row);
+    final earlier = _activity.accomplishments;
+    final result = await showAccomplishmentEditor(
+      context,
+      row: row,
+      startActivity: earlier.isEmpty ? null : earlier.last.activityCode,
+    );
     if (result == null || !mounted) return;
     final rows = [..._activity.accomplishments];
     final index = rows.indexWhere((r) => r.id == row?.id);
@@ -300,9 +305,10 @@ class _ActivityPageState extends State<ActivityPage>
               child: Row(
                 children: [
                   Expanded(
-                    child: Text(
-                        '${kind.label} · Activity Code: '
-                        '${_activity.activityCode}'),
+                    child: Text(_activity.mainActivityCode.isEmpty
+                        ? kind.label
+                        : '${kind.label} · Activity Code: '
+                            '${_activity.mainActivityCode}'),
                   ),
                   if (!_readOnly)
                     TextButton.icon(
@@ -746,7 +752,6 @@ class _DetailsCard extends StatelessWidget {
             stacked('REFERENCE NUMBER', activity.referenceNumber),
             inline('REPORTED AT', formatDay(activity.date)),
             inline('WEEK NO', '${activity.weekNo}'),
-            stacked('ACTIVITY', activity.activityLabel),
             const SizedBox(height: 12),
             Row(
               children: [

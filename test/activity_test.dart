@@ -38,8 +38,6 @@ Activity sample({
     division: mukah.division,
     package: mukah.package,
     crewName: 'test',
-    activityCode: '3018',
-    activityDescription: 'Shallow Patching',
     accomplishments: accomplishments,
     labour: labour,
     lastSection: lastSection,
@@ -77,6 +75,8 @@ ActivitiesPage listPage(ActivityStore store) => ActivitiesPage(
 
 const route = AccomplishmentRow(
   id: 'r1',
+  activityCode: '3018',
+  activityDescription: 'Shallow Patching',
   routeNo: 'Q1289',
   chainageFrom: '0+200',
   chainageTo: '0+300',
@@ -179,6 +179,31 @@ void main() {
       expect(copy.rowCount(ActivitySection.images), 2);
     });
 
+    test('old drafts give their one activity to their rows', () {
+      final json = sample().toJson()
+        ..['activityCode'] = '1011'
+        ..['activityDescription'] = 'Pothole Repair'
+        ..['accomplishments'] = [
+          {'id': 'old', 'routeNo': 'Q1'},
+        ];
+      final copy = Activity.fromJson(json);
+      expect(copy.accomplishments.single.activityCode, '1011');
+      expect(copy.activitySummary, '1011 - Pothole Repair');
+      expect(copy.mainActivityCode, '1011');
+    });
+
+    test('every accomplishment needs an activity to submit', () {
+      final a = sample(
+        accomplishments: [
+          AccomplishmentRow.fromJson({'id': 'x', 'routeNo': 'Q1'}),
+        ],
+        labour: const [driver],
+        location: site,
+      );
+      expect(a.missingForSubmit,
+          ['Choose the activity of every accomplishment.']);
+    });
+
     test('location can be cleared, and is kept otherwise', () {
       final a = sample(location: site);
       expect(a.copyWith(crewName: 'B').location, isNotNull);
@@ -276,7 +301,8 @@ void main() {
       // The crew name starts as the signed-in user's name.
       expect(find.widgetWithText(TextFormField, 'test'), findsOneWidget);
       await chooseFromDropdown(tester, 'RMU *', 'Mukah (304)');
-      await chooseFromDropdown(tester, 'Activity *', '3018 - Shallow Patching');
+      // The activity is chosen per accomplishment, not here.
+      expect(find.text('Activity *'), findsNothing);
       await tester.tap(find.text('Create activity'));
       await tester.pumpAndSettle();
 
@@ -287,6 +313,7 @@ void main() {
 
       await tester.tap(find.text('Add accomplishment'));
       await tester.pumpAndSettle();
+      await chooseFromDropdown(tester, 'Activity *', '3018 - Shallow Patching');
       await tester.enterText(
           find.widgetWithText(TextFormField, 'Route No *'), 'Q1289');
       await tester.enterText(
@@ -299,15 +326,25 @@ void main() {
       await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
 
+      expect(find.text('3018 - Shallow Patching'), findsOneWidget);
       expect(find.text('Route Q1289'), findsOneWidget);
       final saved = (await store.load(user.id)).single;
       expect(saved.accomplishments.single.quantity, 25);
+      expect(saved.accomplishments.single.activityCode, '3018');
+
+      // A second row starts with the same activity.
+      await tester.tap(find.text('Add accomplishment'));
+      await tester.pumpAndSettle();
+      expect(find.text('3018 - Shallow Patching'), findsNWidgets(2));
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
 
       // Back to the list: the draft shows its progress.
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(find.text('Drafts (1)'), findsOneWidget);
       expect(find.textContaining('Mukah · test'), findsOneWidget);
+      expect(find.text('3018 - Shallow Patching'), findsOneWidget);
       // No section chips on the card.
       expect(find.text('Accomplish.'), findsNothing);
     });
@@ -449,6 +486,7 @@ void main() {
       phoneScreen(tester);
       final store = ActivityStore(storage: MemoryTextStorage());
       final a = sample(
+        accomplishments: const [route],
         beforePhotos: const ['photo_b.jpg'],
         lastSection: ActivitySection.images,
       );

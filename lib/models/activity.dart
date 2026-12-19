@@ -22,8 +22,6 @@ class Activity {
     required this.division,
     required this.package,
     required this.crewName,
-    required this.activityCode,
-    required this.activityDescription,
     this.sn,
     this.accomplishments = const [],
     this.labour = const [],
@@ -57,8 +55,6 @@ class Activity {
   final int package;
 
   final String crewName;
-  final String activityCode;
-  final String activityDescription;
 
   /// Serial number. The server gives it, so it is null until uploaded.
   final int? sn;
@@ -92,9 +88,19 @@ class Activity {
 
   int get weekNo => isoWeek(date);
 
-  String get activityLabel => activityDescription.isEmpty
-      ? activityCode
-      : '$activityCode - $activityDescription';
+  /// The activities done, from the accomplishment rows, each once, e.g.
+  /// "3018 - Shallow Patching". Empty when there are no rows yet.
+  String get activitySummary {
+    final labels = <String>{
+      for (final row in accomplishments)
+        if (row.activityCode.isNotEmpty) row.activityLabel,
+    };
+    return labels.join(', ');
+  }
+
+  /// The first row's activity code, shown on photos as on the web system.
+  String get mainActivityCode =>
+      accomplishments.isEmpty ? '' : accomplishments.first.activityCode;
 
   /// e.g. P3/304/Mukah/2026/Dec/test/144275. The SN is a dash until the
   /// server gives one.
@@ -131,8 +137,9 @@ class Activity {
   List<String> get missingForSubmit => [
         if (rmuCode.isEmpty) 'Choose the RMU (Edit Details).',
         if (crewName.trim().isEmpty) 'Enter the crew name (Edit Details).',
-        if (activityCode.isEmpty) 'Choose the activity (Edit Details).',
         if (accomplishments.isEmpty) 'Add at least one accomplishment.',
+        if (accomplishments.any((r) => r.activityCode.isEmpty))
+          'Choose the activity of every accomplishment.',
         if (labour.isEmpty) 'Add at least one labour row.',
         if (location == null) 'Add the location (Image tab).',
       ];
@@ -154,7 +161,6 @@ class Activity {
     DateTime? date,
     Rmu? rmu,
     String? crewName,
-    CodedItem? activity,
     List<AccomplishmentRow>? accomplishments,
     List<ResourceRow>? labour,
     List<ResourceRow>? equipment,
@@ -178,8 +184,6 @@ class Activity {
       division: rmu?.division ?? division,
       package: rmu?.package ?? package,
       crewName: crewName ?? this.crewName,
-      activityCode: activity?.code ?? activityCode,
-      activityDescription: activity?.description ?? activityDescription,
       sn: sn,
       accomplishments: accomplishments ?? this.accomplishments,
       labour: labour ?? this.labour,
@@ -198,7 +202,7 @@ class Activity {
     );
   }
 
-  /// Takes the main details (date, RMU, crew, activity) from [other] and
+  /// Takes the main details (date, RMU, crew) from [other] and
   /// keeps everything else.
   Activity withDetailsOf(Activity other) => copyWith(
         date: other.date,
@@ -209,7 +213,6 @@ class Activity {
           package: other.package,
         ),
         crewName: other.crewName,
-        activity: CodedItem(other.activityCode, other.activityDescription),
       );
 
   /// The rows of one of the labour, equipment or material sections.
@@ -239,8 +242,6 @@ class Activity {
         'division': division,
         'package': package,
         'crewName': crewName,
-        'activityCode': activityCode,
-        'activityDescription': activityDescription,
         'sn': sn,
         'accomplishments': [for (final r in accomplishments) r.toJson()],
         'labour': [for (final r in labour) r.toJson()],
@@ -275,10 +276,11 @@ class Activity {
       division: json['division'] as String? ?? '',
       package: (json['package'] as num?)?.toInt() ?? 0,
       crewName: json['crewName'] as String? ?? '',
-      activityCode: json['activityCode'] as String? ?? '',
-      activityDescription: json['activityDescription'] as String? ?? '',
       sn: (json['sn'] as num?)?.toInt(),
-      accomplishments: list('accomplishments', AccomplishmentRow.fromJson),
+      accomplishments: [
+        for (final row in list('accomplishments', AccomplishmentRow.fromJson))
+          row.activityCode.isEmpty ? row.withActivityOf(json) : row,
+      ],
       labour: list('labour', ResourceRow.fromJson),
       equipment: list('equipment', ResourceRow.fromJson),
       material: list('material', ResourceRow.fromJson),
@@ -348,6 +350,8 @@ enum ResourceKind {
 class AccomplishmentRow {
   const AccomplishmentRow({
     required this.id,
+    required this.activityCode,
+    required this.activityDescription,
     required this.routeNo,
     this.chainageFrom = '',
     this.chainageTo = '',
@@ -363,6 +367,11 @@ class AccomplishmentRow {
   });
 
   final String id;
+
+  /// The activity done, e.g. 3018 Shallow Patching.
+  final String activityCode;
+  final String activityDescription;
+
   final String routeNo;
 
   /// e.g. 0+200. Kept as typed.
@@ -390,8 +399,26 @@ class AccomplishmentRow {
       ? ''
       : '$chainageFrom ~ $chainageTo';
 
+  String get activityLabel => activityDescription.isEmpty
+      ? activityCode
+      : '$activityCode - $activityDescription';
+
+  /// Drafts saved before each row had its own activity kept one activity for
+  /// the whole report. This gives such a row that activity.
+  AccomplishmentRow withActivityOf(Map<String, dynamic> oldActivity) {
+    final code = oldActivity['activityCode'];
+    if (code is! String || code.isEmpty) return this;
+    final row = toJson()
+      ..['activityCode'] = code
+      ..['activityDescription'] =
+          oldActivity['activityDescription'] as String? ?? '';
+    return AccomplishmentRow.fromJson(row);
+  }
+
   Map<String, dynamic> toJson() => {
         'id': id,
+        'activityCode': activityCode,
+        'activityDescription': activityDescription,
         'routeNo': routeNo,
         'chainageFrom': chainageFrom,
         'chainageTo': chainageTo,
@@ -409,6 +436,8 @@ class AccomplishmentRow {
   factory AccomplishmentRow.fromJson(Map<String, dynamic> json) =>
       AccomplishmentRow(
         id: json['id'] as String,
+        activityCode: json['activityCode'] as String? ?? '',
+        activityDescription: json['activityDescription'] as String? ?? '',
         routeNo: json['routeNo'] as String? ?? '',
         chainageFrom: json['chainageFrom'] as String? ?? '',
         chainageTo: json['chainageTo'] as String? ?? '',

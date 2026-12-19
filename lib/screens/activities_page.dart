@@ -160,7 +160,8 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
       builder: (context) => AlertDialog(
         title: const Text('Delete draft?'),
         content: Text(
-          '${activity.activityLabel}, ${formatDay(activity.date)}.\n\n'
+          '${activity.rmuName}, ${activity.crewName}, '
+          '${formatDay(activity.date)}.\n\n'
           'Everything filled in for it will be deleted from this phone.',
         ),
         actions: [
@@ -342,8 +343,12 @@ class _ActivityCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(a.activityLabel,
+                    Text(
+                        a.activitySummary.isEmpty
+                            ? 'No accomplishment yet'
+                            : a.activitySummary,
                         style: theme.textTheme.bodyMedium,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis),
                     const SizedBox(height: 8),
                     Row(
