@@ -46,24 +46,56 @@ class CodedItem {
   final String code;
   final String description;
 
-  /// Default unit, used for materials.
+  /// Default unit: an activity's production value unit, or the unit of a
+  /// labour, equipment or material row. Empty when there is none.
   final String unit;
 
   String get label => '$code - $description';
 }
 
+/// The 38 activities, each with the unit of its production value (from the
+/// "Production Value Locking by Accomplishment" table). Choosing one sets the
+/// unit on the accomplishment. 9195 and 9500 have no unit.
 const activityCodes = <CodedItem>[
-  CodedItem('1011', 'Pothole Repair'),
-  CodedItem('1012', 'Cold Patch'),
-  CodedItem('1021', 'Patch Unpaved Roadway'),
-  CodedItem('3013', 'Pavement Resurfacing'),
-  CodedItem('3014', 'Regulate Existing Pavement for Resurfacing'),
-  CodedItem('3015', 'Crack Sealing'),
-  CodedItem('3016', 'Micro Surfacing'),
-  CodedItem('3017', 'Chip Sealing'),
-  CodedItem('3018', 'Shallow Patching'),
-  CodedItem('3019', 'Deep Patching'),
-  CodedItem('3023', 'Regravel Unpaved Roadway'),
+  CodedItem('1011', 'Pothole Repair', unit: 'm2'),
+  CodedItem('1012', 'Cold Patch', unit: 'm2'),
+  CodedItem('1021', 'Patch Unpaved Roadway', unit: 'm3'),
+  CodedItem('1031', 'Patch Unpaved Shoulder', unit: 'm3'),
+  CodedItem('1032', 'Shoulder Grass Cutting', unit: '1000sqm'),
+  CodedItem('1041', 'Clear Drain Waterway', unit: 'km'),
+  CodedItem('1042', 'Drain Grass Cutting', unit: '1000sqm'),
+  CodedItem('1043', 'Clean Drains on Slope', unit: 'km'),
+  CodedItem('1051', 'Routine Culvert Maintenance', unit: 'nos'),
+  CodedItem('1061', 'Routine Bridge Maintenance', unit: 'nos'),
+  CodedItem('1071', 'Maintain Road Furniture', unit: 'km'),
+  CodedItem('1072', 'Pavement Painting', unit: 'm2'),
+  CodedItem('1073', 'Road Kerb Painting', unit: 'm'),
+  CodedItem('3013', 'Pavement Resurfacing', unit: '1000sqm'),
+  CodedItem('3014', 'Regulate Existing Pavement for Resurfacing', unit: 'm3'),
+  CodedItem('3015', 'Crack Sealing', unit: 'm'),
+  CodedItem('3016', 'Micro Sealing', unit: '1000sqm'),
+  CodedItem('3017', 'Chip Sealing', unit: '1000sqm'),
+  CodedItem('3018', 'Shallow Patching', unit: 'm2'),
+  CodedItem('3019', 'Deep Patching', unit: 'm2'),
+  CodedItem('3022', 'Reshape Unpaved Roadway', unit: 'km'),
+  CodedItem('3023', 'Regravel Unpaved Roadway', unit: '1000sqm'),
+  CodedItem('3024', 'Grade and Roll Unpaved Road', unit: 'km'),
+  CodedItem('4033', 'Reshape Unpaved Shoulder', unit: '1000sqm'),
+  CodedItem('4034', 'Replenish Unpaved Shoulder', unit: '1000sqm'),
+  CodedItem('4044', 'Reinstate Side Ditch (Grader)', unit: 'km'),
+  CodedItem('4045', 'Clean, Clear, Reshape Earth Drain by Excavator',
+      unit: 'km'),
+  CodedItem('6052', 'Clear Culvert Waterway', unit: 'nos'),
+  CodedItem('6062', 'Repair Timber Bridge Deck', unit: 'nos'),
+  CodedItem('6063', 'Clear Bridge Waterway', unit: 'nos'),
+  CodedItem('7074', 'Ordinary Thermoplastic Marking', unit: 'm2'),
+  CodedItem('7075', 'All Weather Thermoplastic Marking', unit: 'm2'),
+  CodedItem('9091', 'Other Road Maintenance', unit: 'mhrs'),
+  CodedItem('9092', 'Clear Road Reserve', unit: 'km'),
+  CodedItem('9093', 'Non-Road Maintenance Activities', unit: 'mhrs'),
+  CodedItem('9194', 'Emergency Maintenance', unit: 'mhrs'),
+  CodedItem('9195', 'Structure Distress Investigation'),
+  CodedItem('9500', 'Provision of Project Vehicles'),
 ];
 
 const labourCodes = <CodedItem>[
@@ -84,8 +116,13 @@ const materialCodes = <CodedItem>[
   CodedItem('M25', 'Water', unit: 'L'),
 ];
 
-/// Units offered for production values and materials.
-const units = <String>['m2', 'm3', 'm', 'Cu M', 'L', 'kg', 'tonne', 'Nr.'];
+/// Units offered for production values. The first seven are the activities'
+/// units; the rest are kept for rows saved before activities had units. The
+/// empty unit is for activities without one.
+const units = <String>[
+  'm2', 'm3', 'm', 'km', '1000sqm', 'nos', 'mhrs', //
+  'Cu M', 'L', 'kg', 'tonne', 'Nr.', '',
+];
 
 CodedItem? itemByCode(List<CodedItem> list, String? code) {
   for (final item in list) {

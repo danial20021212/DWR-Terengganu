@@ -258,7 +258,24 @@ Future<void> chooseFromDropdown(
     WidgetTester tester, String field, String item) async {
   await tester.tap(find.text(field));
   await tester.pumpAndSettle();
-  await tester.tap(find.text(item).last);
+  // A long menu only builds the items in view: scroll to the one wanted.
+  final menu = find
+      .ancestor(
+        of: find.byWidgetPredicate((w) => w is DropdownMenuItem).last,
+        matching: find.byType(Scrollable),
+      )
+      .first;
+  final inMenu = find.descendant(of: menu, matching: find.text(item));
+  final position = tester.state<ScrollableState>(menu).position;
+  while (inMenu.evaluate().isEmpty &&
+      position.pixels < position.maxScrollExtent) {
+    position.jumpTo(
+        (position.pixels + 200).clamp(0, position.maxScrollExtent));
+    await tester.pump();
+  }
+  await tester.ensureVisible(inMenu);
+  await tester.pumpAndSettle();
+  await tester.tap(inMenu);
   await tester.pumpAndSettle();
 }
 
@@ -808,6 +825,60 @@ void main() {
       expect(find.text('3018 - Shallow Patching'), findsOneWidget);
       // No section chips on the card.
       expect(find.text('Accomplish.'), findsNothing);
+    });
+
+    test('every activity has its production value unit', () {
+      expect(activityCodes, hasLength(38));
+      expect(activityCodes.map((a) => a.code).toSet(), hasLength(38));
+      expect(itemByCode(activityCodes, '1011')!.unit, 'm2');
+      expect(itemByCode(activityCodes, '1032')!.unit, '1000sqm');
+      expect(itemByCode(activityCodes, '9500')!.unit, '');
+      for (final a in activityCodes) {
+        expect(units, contains(a.unit), reason: a.code);
+      }
+    });
+
+    testWidgets('choosing an activity sets its unit and works out the value',
+        (tester) async {
+      phoneScreen(tester);
+      final store = ActivityStore(storage: MemoryTextStorage());
+      final a = sample();
+      await store.save(a);
+      await tester.pumpWidget(MaterialApp(home: page(store, a)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add accomplishment'));
+      await tester.pumpAndSettle();
+
+      String unit() => tester
+          .widget<DropdownButtonFormField<String>>(
+              find.byType(DropdownButtonFormField<String>))
+          .initialValue!;
+      String quantity() => tester
+          .widget<TextFormField>(
+              find.widgetWithText(TextFormField, 'Production value *'))
+          .controller!
+          .text;
+
+      await chooseFromDropdown(tester, 'Activity *', '1011 - Pothole Repair');
+      expect(unit(), 'm2');
+      await tester.enterText(
+          find.widgetWithText(TextFormField, 'Length'), '200');
+      await tester.enterText(find.widgetWithText(TextFormField, 'Width'), '3');
+      await tester.pump();
+      expect(quantity(), '600');
+
+      // Grass cutting is in 1000 m²: 200 m × 3 m = 0.6.
+      await chooseFromDropdown(
+          tester, '1011 - Pothole Repair', '1032 - Shoulder Grass Cutting');
+      expect(unit(), '1000sqm');
+      expect(quantity(), '0.6');
+
+      // Culverts are counted, so the value is typed in.
+      await chooseFromDropdown(tester, '1032 - Shoulder Grass Cutting',
+          '1051 - Routine Culvert Maintenance');
+      expect(unit(), 'nos');
+      expect(quantity(), '');
+      expect(find.text('nos'), findsWidgets);
     });
 
     testWidgets('a draft reopens on the tab it was left on', (tester) async {

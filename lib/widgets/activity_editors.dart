@@ -155,9 +155,18 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
   late bool _quantityTyped = widget.row?.quantity != null &&
       formatNumber(_autoQuantity()) != _quantity.text;
 
+  /// A saved row keeps its unit; a new row takes its activity's.
   String _startUnit() {
-    final unit = widget.row?.unit ?? 'm2';
+    final unit = widget.row?.unit ?? _activity?.unit ?? 'm2';
     return units.contains(unit) ? unit : 'm2';
+  }
+
+  void _activityChanged(CodedItem? item) {
+    setState(() {
+      _activity = item;
+      if (item != null && units.contains(item.unit)) _unit = item.unit;
+    });
+    _sizeChanged();
   }
 
   @override
@@ -169,8 +178,10 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
     super.dispose();
   }
 
-  /// Length × width for m2, × depth for m3, length for m. Null otherwise or
-  /// when a needed size is missing.
+  /// From the size, which is in metres: length × width for m2, × depth for
+  /// m3, length for m; length in km for km, and length (km) × width (m) for
+  /// 1000sqm. Null for other units (nos, mhrs: typed in) or when a needed
+  /// size is missing.
   double? _autoQuantity() {
     final l = _parse(_length.text);
     final w = _parse(_width.text);
@@ -179,17 +190,21 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
         v == null ? null : double.parse(v.toStringAsFixed(3));
     return switch (_unit) {
       'm' => round(l),
+      'km' => l == null ? null : round(l / 1000),
       'm2' => l == null || w == null ? null : round(l * w),
+      '1000sqm' => l == null || w == null ? null : round(l * w / 1000),
       'm3' || 'Cu M' =>
         l == null || w == null || d == null ? null : round(l * w * d),
       _ => null,
     };
   }
 
+  /// Until the worker types a production value, it follows the size and the
+  /// unit, and is cleared when they no longer give one.
   void _sizeChanged() {
     if (_quantityTyped) return;
     final auto = _autoQuantity();
-    if (auto != null) _quantity.text = formatNumber(auto);
+    _quantity.text = auto == null ? '' : formatNumber(auto);
   }
 
   Future<void> _pickTime(bool arrive) async {
@@ -300,7 +315,7 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
               ),
           ],
           validator: (v) => v == null ? 'Choose the activity' : null,
-          onChanged: (item) => setState(() => _activity = item),
+          onChanged: _activityChanged,
         ),
         _gap,
         TextFormField(
@@ -396,13 +411,18 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
               flex: 2,
               child: DropdownButtonFormField<String>(
                 initialValue: _unit,
+                isExpanded: true,
                 decoration: const InputDecoration(
                   labelText: 'Unit',
                   border: OutlineInputBorder(),
                 ),
                 items: [
                   for (final u in units)
-                    DropdownMenuItem(value: u, child: Text(u)),
+                    DropdownMenuItem(
+                      value: u,
+                      child: Text(u.isEmpty ? 'None' : u,
+                          overflow: TextOverflow.ellipsis),
+                    ),
                 ],
                 onChanged: (u) {
                   if (u == null) return;
