@@ -58,29 +58,38 @@ class ApiClient {
   final http.Client httpClient;
 
   /// Runs [request] against [path] and returns the JSON reply.
+  ///
+  /// With [retryOnConnectionError], a request that could not be sent (dropped
+  /// or refused connection) is tried once more on a new connection. Only for
+  /// requests that are safe to repeat.
   Future<Map<String, dynamic>> send(
     String path,
     Future<http.Response> Function(Uri url) request, {
     Duration? timeout,
     String unauthorizedMessage = 'Session expired, please sign in again.',
+    bool retryOnConnectionError = false,
   }) async {
     final configError = config.error;
     if (configError != null) {
       throw ApiException(ApiErrorKind.config, configError);
     }
 
+    final url = config.endpoint(path);
     final http.Response res;
     try {
-      res = await request(config.endpoint(path)).timeout(timeout ?? this.timeout);
+      res = await _attempt(url, request, timeout ?? this.timeout,
+          retry: retryOnConnectionError);
     } on TimeoutException {
       throw ApiException(
         ApiErrorKind.network,
         'The server did not answer in time${_where()}. '
         'Check your internet connection and try again.',
       );
-    } on http.ClientException {
+    } on http.ClientException catch (e) {
+      debugPrint('Request to $url failed: $e');
       throw _unreachable();
-    } on IOException {
+    } on IOException catch (e) {
+      debugPrint('Request to $url failed: $e');
       throw _unreachable();
     }
 
@@ -116,6 +125,23 @@ class ApiClient {
           message ?? 'Server error ($status). Try again later.',
           statusCode: status),
     };
+  }
+
+  Future<http.Response> _attempt(
+    Uri url,
+    Future<http.Response> Function(Uri url) request,
+    Duration timeout, {
+    required bool retry,
+  }) async {
+    try {
+      return await request(url).timeout(timeout);
+    } on Exception catch (e) {
+      if (!retry || (e is! http.ClientException && e is! IOException)) {
+        rethrow;
+      }
+      debugPrint('Request to $url failed, trying again: $e');
+      return await request(url).timeout(timeout);
+    }
   }
 
   ApiException _unreachable() => ApiException(

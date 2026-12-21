@@ -39,6 +39,7 @@ class AuthApi {
             {'email': email, 'password': password, 'remember': true}),
       ),
       unauthorizedMessage: 'Wrong email or password.',
+      retryOnConnectionError: true,
     );
     final token = json['token'];
     final user = json['user'];
@@ -57,6 +58,7 @@ class AuthApi {
         'Authorization': 'Bearer $token',
         'Accept': 'application/json',
       }),
+      retryOnConnectionError: true,
     );
     final user = json['user'];
     if (user is! Map<String, dynamic>) {
