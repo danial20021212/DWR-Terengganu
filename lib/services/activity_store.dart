@@ -87,6 +87,18 @@ class ActivityStore {
     }).then((_) => saved);
   }
 
+  /// Saves [activity] unless one with its id is already saved. Returns
+  /// whether it was saved.
+  Future<bool> addIfMissing(Activity activity) {
+    var added = false;
+    return _change(() async {
+      final all = await _loadAll();
+      if (all.any((a) => a.id == activity.id)) return;
+      await _saveAll(all..add(activity));
+      added = true;
+    }).then((_) => added);
+  }
+
   Future<void> delete(String id) => _change(() async {
         final all = await _loadAll();
         final before = all.length;

@@ -5,22 +5,28 @@ import 'package:flutter/foundation.dart';
 import '../models/activity.dart';
 import 'activity_api.dart';
 import 'activity_store.dart';
+import 'photo_store.dart';
 
-/// Sends submitted activities to the server, oldest first. Activities wait
-/// on the phone until it works: it runs when the app opens or comes back,
-/// after Submit, and from "Upload now".
+/// Keeps the phone and the server in step for one user:
+/// - sends submitted activities, oldest first. They wait on the phone until
+///   that works.
+/// - then fetches the user's reports the phone doesn't have (e.g. after the
+///   app was reinstalled), with their photos.
+/// It runs when the app opens or comes back, after Submit, on pull to
+/// refresh and from "Upload now".
 class ActivityUploader extends ChangeNotifier {
   ActivityUploader({
     required this.store,
     required this.api,
-    required this.photoFile,
+    required this.photos,
     required this.token,
     required this.onUnauthorized,
   });
 
   final ActivityStore store;
   final ActivityApi api;
-  final File Function(String name) photoFile;
+  final PhotoStore photos;
+  File photoFile(String name) => photos.file(name);
 
   /// The token to upload with. Null when the session has expired.
   final String? Function() token;
@@ -59,7 +65,7 @@ class ActivityUploader extends ChangeNotifier {
     try {
       do {
         _again = false;
-        _problem = await _uploadWaiting(userId);
+        _problem = await _uploadWaiting(userId) ?? await _fetchMissing(userId);
       } while (_again);
     } catch (e) {
       debugPrint('Upload failed: $e');
@@ -126,5 +132,81 @@ class ActivityUploader extends ChangeNotifier {
       notifyListeners();
     }
     return null;
+  }
+
+  /// Saves the user's server reports that are not on the phone. Returns why
+  /// it stopped, or null.
+  Future<String?> _fetchMissing(int userId) async {
+    final token = this.token();
+    if (token == null) return sessionExpiredMessage;
+    try {
+      final onPhone = {for (final a in await store.load(userId)) a.id};
+      final missing = (await api.listMine(token))
+          .where((r) => !onPhone.contains(r.clientId))
+          .toList();
+      for (final summary in missing) {
+        final report = await api.getReport(token, summary.id);
+        final Activity activity;
+        final List<String> downloaded;
+        try {
+          (activity, downloaded) = await _withPhotos(token, userId, report);
+        } on FormatException catch (e) {
+          // One bad report must not stop the others.
+          debugPrint('Skipped server report ${summary.id}: $e');
+          continue;
+        }
+        if (!await store.addIfMissing(activity)) {
+          await photos.delete(downloaded); // Saved meanwhile by another run.
+        }
+        notifyListeners();
+      }
+      return null;
+    } on ApiException catch (e) {
+      if (e.kind == ApiErrorKind.unauthorized) {
+        await onUnauthorized(token);
+        return sessionExpiredMessage;
+      }
+      return e.message;
+    }
+  }
+
+  /// The phone's copy of [report], after downloading its photos. Returns it
+  /// with the names of the photos downloaded now. On an error the photos
+  /// downloaded so far are deleted.
+  Future<(Activity, List<String>)> _withPhotos(
+      String token, int userId, Map<String, dynamic> report) async {
+    final before = <String>[];
+    final after = <String>[];
+    final downloaded = <String>[];
+    try {
+      final list = report['photos'];
+      for (final photo in list is List ? list : const []) {
+        if (photo is! Map<String, dynamic>) continue;
+        final url = photo['url'];
+        final fileName = photo['fileName'];
+        if (url is! String) continue;
+        // Still on the phone from before (same name and size): no need to
+        // download it again.
+        final String name;
+        if (fileName is String &&
+            PhotoStore.isSafeName(fileName) &&
+            photos.file(fileName).existsSync() &&
+            photos.file(fileName).lengthSync() == photo['sizeBytes']) {
+          name = fileName;
+        } else {
+          final bytes = await api.downloadPhoto(token, url);
+          name = await photos.saveBytes(bytes,
+              preferredName: fileName is String ? fileName : null);
+          downloaded.add(name);
+        }
+        (photo['kind'] == 'after' ? after : before).add(name);
+      }
+      final activity = activityFromServer(report,
+          userId: userId, beforePhotos: before, afterPhotos: after);
+      return (activity, downloaded);
+    } catch (_) {
+      await photos.delete(downloaded);
+      rethrow;
+    }
   }
 }

@@ -64,6 +64,27 @@ class PhotoStore {
 
   File file(String name) => File('${_dir.path}/$name');
 
+  /// A name that is safe to use as a file name in the photos folder.
+  static bool isSafeName(String name) =>
+      RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$').hasMatch(name);
+
+  /// Saves a downloaded photo. Keeps [preferredName] when it is safe and
+  /// not taken, so the name matches the one on the server. Returns the name.
+  Future<String> saveBytes(List<int> bytes, {String? preferredName}) async {
+    final preferred = preferredName;
+    final name = preferred != null &&
+            isSafeName(preferred) &&
+            !file(preferred).existsSync()
+        ? preferred
+        : 'photo_${newId()}.jpg';
+    // Written under a temporary name first, so a cut-off download never
+    // looks like a finished photo.
+    final part = file('$name.part');
+    await part.writeAsBytes(bytes, flush: true);
+    await part.rename(file(name).path);
+    return name;
+  }
+
   /// Deletes the files; ones already gone are skipped.
   Future<void> delete(Iterable<String> names) async {
     for (final name in names) {

@@ -322,22 +322,34 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
       {required String empty, required String hint, Widget? header}) {
     if (items.isEmpty) {
       final theme = Theme.of(context);
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.assignment_outlined,
-                  size: 48, color: theme.colorScheme.outline),
-              const SizedBox(height: 12),
-              Text(empty, style: theme.textTheme.titleMedium),
-              const SizedBox(height: 8),
-              Text(hint,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodyMedium
-                      ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-            ],
+      // Scrollable, so pull to refresh works here too.
+      return RefreshIndicator(
+        onRefresh: _refresh,
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: constraints.maxHeight),
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.assignment_outlined,
+                          size: 48, color: theme.colorScheme.outline),
+                      const SizedBox(height: 12),
+                      Text(empty, style: theme.textTheme.titleMedium),
+                      const SizedBox(height: 8),
+                      Text(hint,
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
       );

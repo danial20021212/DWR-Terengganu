@@ -31,7 +31,7 @@ Future<void> main() async {
   final uploader = ActivityUploader(
     store: activityStore,
     api: ActivityApi(config: ApiConfig.current),
-    photoFile: photos.file,
+    photos: photos,
     token: () => auth.sessionExpired ? null : auth.token,
     onUnauthorized: auth.markSessionExpired,
   );

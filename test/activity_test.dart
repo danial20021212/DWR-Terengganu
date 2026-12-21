@@ -80,8 +80,97 @@ http.Response refused(int status, String detail) => http.Response(
       headers: {'content-type': 'application/json'},
     );
 
+/// A report as GET /api/daily-work-reports/:id returns it.
+Map<String, dynamic> serverReport({
+  int sn = 41,
+  String clientId = 'from-server',
+  List<Map<String, dynamic>> photos = const [],
+}) =>
+    {
+      'id': sn,
+      'sn': sn,
+      'referenceNumber': 'P3/304/Mukah/2026/Dec/Danial/$sn',
+      'clientId': clientId,
+      'status': 'submitted',
+      'date': '2026-12-19',
+      'package': 3,
+      'rmuCode': '304',
+      'rmuName': 'Mukah',
+      'division': 'Mukah',
+      'crewName': 'Danial',
+      'submittedBy': {'id': 7, 'username': 'test'},
+      'generalRemarks': 'Siap.',
+      'accomplishments': [
+        {
+          'id': 4, 'activityCode': '1012', 'activityDescription': 'Cold Patch',
+          'routeNo': '22', 'chainageFrom': '1', 'chainageTo': '12',
+          'siteRef': 'R', 'arrive': null, 'depart': '11:30', 'length': 2,
+          'width': null, 'depth': null, 'quantity': 1, 'unit': 'm2',
+          'remarks': '',
+        },
+      ],
+      'labour': [
+        {'id': 5, 'code': 'L02', 'description': 'General Worker',
+         'quantity': 3, 'unit': 'person', 'remarks': ''},
+      ],
+      'equipment': <Object>[],
+      'material': [
+        {'id': 6, 'code': 'M25', 'description': 'Water', 'quantity': 200,
+         'unit': 'L', 'remarks': ''},
+      ],
+      'location': {
+        'lat': 2.9, 'lng': 112.1, 'accuracy': null, 'source': 'pin',
+        'capturedAt': '2026-12-19T19:40:00+08:00',
+      },
+      'photos': photos,
+      'createdAt': '2026-12-19T19:00:00+08:00',
+      'updatedAt': '2026-12-19T19:50:00+08:00',
+      'submittedAt': '2026-12-19T19:50:35.756+08:00',
+      'receivedAt': '2026-12-19T19:50:36.104+08:00',
+    };
+
+http.Response jsonReply(Object body, [int status = 200]) => http.Response(
+    jsonEncode(body), status,
+    headers: {'content-type': 'application/json'});
+
+/// A stand-in for the backend: accepts uploads as SN [sn], lists [stored]
+/// (the user's reports) a page at a time, and serves them and [files]
+/// (photo bytes by url path). [log] sees every request.
+MockClientHandler fakeServer({
+  int sn = 15,
+  List<Map<String, dynamic>> stored = const [],
+  Map<String, List<int>> files = const {},
+  void Function(http.Request request)? log,
+}) =>
+    (request) async {
+      log?.call(request);
+      final path = request.url.path;
+      if (request.method == 'POST') return accepted(sn);
+      if (path == '/api/daily-work-reports') {
+        final limit = int.parse(request.url.queryParameters['limit'] ?? '50');
+        final offset = int.parse(request.url.queryParameters['offset'] ?? '0');
+        return jsonReply({
+          'total': stored.length,
+          'limit': limit,
+          'offset': offset,
+          'reports': [
+            for (final r in stored.skip(offset).take(limit))
+              {'id': r['id'], 'clientId': r['clientId']},
+          ],
+        });
+      }
+      if (files.containsKey(path)) {
+        return http.Response.bytes(files[path]!, 200,
+            headers: {'content-type': 'image/jpeg'});
+      }
+      final report =
+          stored.where((r) => path == '/api/daily-work-reports/${r['id']}');
+      if (report.isNotEmpty) return jsonReply({'report': report.first});
+      return refused(404, 'This report does not exist, or you cannot see it.');
+    };
+
 /// An uploader that talks to [server] instead of the network. By default
-/// the server accepts everything, as SN 15.
+/// the server accepts everything, as SN 15, and has nothing else.
 ActivityUploader uploaderFor(
   ActivityStore store, {
   MockClientHandler? server,
@@ -92,9 +181,9 @@ ActivityUploader uploaderFor(
       store: store,
       api: ActivityApi(
         config: testServer,
-        client: MockClient(server ?? (_) async => accepted(15)),
+        client: MockClient(server ?? fakeServer()),
       ),
-      photoFile: photos.file,
+      photos: photos,
       token: () => token,
       onUnauthorized: onUnauthorized ?? (_) async {},
     );
@@ -408,10 +497,12 @@ void main() {
       await store.save(sample(id: 'draft'));
       await store.save(submittedSample(id: 'other', userId: 8));
       final requests = <String>[];
-      final uploader = uploaderFor(store, server: (request) async {
-        requests.add(request.url.path);
-        return accepted(31);
-      });
+      final uploader = uploaderFor(store,
+          server: fakeServer(
+              sn: 31,
+              log: (request) {
+                if (request.method == 'POST') requests.add(request.url.path);
+              }));
 
       await uploader.uploadAll(user.id);
 
@@ -483,10 +574,8 @@ void main() {
 
       // Without a token nothing is sent.
       var sent = 0;
-      final signedOut = uploaderFor(store, token: null, server: (_) async {
-        sent++;
-        return accepted(1);
-      });
+      final signedOut = uploaderFor(store,
+          token: null, server: fakeServer(log: (_) => sent++));
       await signedOut.uploadAll(user.id);
       expect(sent, 0);
       expect(signedOut.problem, ActivityUploader.sessionExpiredMessage);
@@ -504,6 +593,156 @@ void main() {
       expect(saved.sn, 5);
       expect(saved.lastSection, ActivitySection.images);
       expect(await store.update('missing', (s) => s), isNull);
+    });
+  });
+
+  group('Fetch from the server', () {
+    test('a report missing on the phone is saved, with its photos', () async {
+      final store = ActivityStore(storage: MemoryTextStorage());
+      final report = serverReport(photos: [
+        {
+          'id': 9, 'kind': 'before', 'fileName': 'photo_srv1.jpg',
+          'contentType': 'image/jpeg', 'sizeBytes': 4,
+          'url': '/api/daily-work-reports/41/photos/9',
+        },
+        {
+          'id': 10, 'kind': 'after', 'fileName': 'photo_srv2.jpg',
+          'contentType': 'image/jpeg', 'sizeBytes': 3,
+          'url': '/api/daily-work-reports/41/photos/10',
+        },
+      ]);
+      final requests = <String>[];
+      final uploader = uploaderFor(store,
+          server: fakeServer(
+            stored: [report],
+            files: {
+              '/api/daily-work-reports/41/photos/9': [0xff, 0xd8, 0xff, 1],
+              '/api/daily-work-reports/41/photos/10': [0xff, 0xd8, 0xff],
+            },
+            log: (r) => requests.add('${r.method} ${r.url.path}'),
+          ));
+
+      await uploader.uploadAll(user.id);
+
+      expect(uploader.problem, isNull);
+      final a = (await store.get('from-server'))!;
+      expect(a.userId, user.id);
+      expect(a.isUploaded, isTrue);
+      expect(a.sn, 41);
+      expect(a.referenceNumber, 'P3/304/Mukah/2026/Dec/Danial/41');
+      expect(a.date, DateTime(2026, 12, 19));
+      expect(a.generalRemarks, 'Siap.');
+      expect(a.accomplishments.single.activityLabel, '1012 - Cold Patch');
+      expect(a.accomplishments.single.arrive, '');
+      expect(a.accomplishments.single.depart, '11:30');
+      expect(a.accomplishments.single.length, 2);
+      expect(a.labour.single.code, 'L02');
+      expect(a.material.single.quantity, 200);
+      expect(a.location!.source, LocationSource.pin);
+      expect(a.location!.accuracy, isNull);
+      expect(a.submittedAt, DateTime.utc(2026, 12, 19, 11, 50, 35, 756));
+      expect(a.beforePhotos, ['photo_srv1.jpg']);
+      expect(a.afterPhotos, ['photo_srv2.jpg']);
+      expect(await photos.file('photo_srv1.jpg').readAsBytes(),
+          [0xff, 0xd8, 0xff, 1]);
+      expect(photos.file('photo_srv1.jpg.part').existsSync(), isFalse);
+
+      // The next run finds it on the phone and fetches nothing more.
+      requests.clear();
+      await uploader.uploadAll(user.id);
+      expect(requests, ['GET /api/daily-work-reports']);
+      expect(await store.load(user.id), hasLength(1));
+    });
+
+    test('reports already on the phone are not fetched again', () async {
+      final store = ActivityStore(storage: MemoryTextStorage());
+      await store.save(submittedSample().copyWith(sn: 41));
+      final requests = <String>[];
+      final uploader = uploaderFor(store,
+          server: fakeServer(
+            stored: [serverReport(clientId: 'a1')],
+            log: (r) => requests.add(r.url.path),
+          ));
+
+      await uploader.uploadAll(user.id);
+
+      expect(requests, ['/api/daily-work-reports']);
+      expect((await store.get('a1'))!.crewName, 'test'); // phone copy kept
+    });
+
+    test('a photo that will not download: nothing saved, tried next time',
+        () async {
+      final store = ActivityStore(storage: MemoryTextStorage());
+      final report = serverReport(photos: [
+        {
+          'id': 9, 'kind': 'before', 'fileName': 'photo_ok.jpg',
+          'sizeBytes': 2, 'url': '/api/daily-work-reports/41/photos/9',
+        },
+        {
+          'id': 10, 'kind': 'before', 'fileName': 'photo_gone.jpg',
+          'sizeBytes': 2, 'url': '/api/daily-work-reports/41/photos/10',
+        },
+      ]);
+      final uploader = uploaderFor(store,
+          server: fakeServer(stored: [
+            report
+          ], files: {
+            '/api/daily-work-reports/41/photos/9': [1, 2],
+          }));
+
+      await uploader.uploadAll(user.id);
+
+      expect(await store.load(user.id), isEmpty);
+      expect(uploader.problem, 'A photo could not be downloaded (404).');
+      // The photo downloaded before the failure was not left behind.
+      expect(photos.file('photo_ok.jpg').existsSync(), isFalse);
+    });
+
+    test('a report with a broken field is skipped, the others are saved',
+        () async {
+      final store = ActivityStore(storage: MemoryTextStorage());
+      final broken = serverReport(sn: 50, clientId: 'broken')..['date'] = 'x';
+      final uploader = uploaderFor(store,
+          server: fakeServer(stored: [broken, serverReport(sn: 51)]));
+
+      await uploader.uploadAll(user.id);
+
+      expect((await store.load(user.id)).map((a) => a.id), ['from-server']);
+      expect(uploader.problem, isNull);
+    });
+
+    test('lists every page of the user\'s reports', () async {
+      final stored = [
+        for (var i = 1; i <= 205; i++) {'id': i, 'clientId': 'c$i'},
+      ];
+      final api = ActivityApi(
+          config: testServer,
+          client: MockClient(fakeServer(stored: stored)));
+      final mine = await api.listMine('good-token');
+      expect(mine, hasLength(205));
+      expect(mine.last.clientId, 'c205');
+    });
+
+    testWidgets('after a reinstall, Submitted shows the server reports',
+        (tester) async {
+      phoneScreen(tester);
+      final store = ActivityStore(storage: MemoryTextStorage()); // empty
+      await tester.pumpWidget(MaterialApp(
+        home: listPage(store,
+            uploader: uploaderFor(store,
+                server: fakeServer(stored: [
+                  serverReport(sn: 1, clientId: 'one'),
+                  serverReport(sn: 2, clientId: 'two'),
+                ]))),
+      ));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Submitted (2)'), findsOneWidget);
+      await tester.tap(find.text('Submitted (2)'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('SN 1'), findsOneWidget);
+      expect(find.textContaining('SN 2'), findsOneWidget);
+      expect(find.text('1012 - Cold Patch'), findsNWidgets(2));
     });
   });
 
@@ -674,9 +913,10 @@ void main() {
       final store = ActivityStore(storage: MemoryTextStorage());
       await store.save(submittedSample());
       var online = false;
-      final uploader = uploaderFor(store, server: (_) async {
+      final reachable = fakeServer(sn: 21);
+      final uploader = uploaderFor(store, server: (request) async {
         if (!online) throw http.ClientException('no signal');
-        return accepted(21);
+        return reachable(request);
       });
       await tester.pumpWidget(MaterialApp(
         home: listPage(store, uploader: uploader),

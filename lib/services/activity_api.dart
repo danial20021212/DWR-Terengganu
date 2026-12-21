@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
 import '../config/api_config.dart';
 import '../models/activity.dart';
+import '../models/site_location.dart';
 import '../utils/format.dart';
 import 'api_client.dart';
 
@@ -26,8 +29,19 @@ class UploadResult {
   final bool alreadyReceived;
 }
 
-/// Sends submitted activities to the PRIMS backend
-/// (POST /api/daily-work-reports).
+/// One of the user's reports on the server, as listed.
+class ServerReportSummary {
+  const ServerReportSummary({required this.id, required this.clientId});
+
+  /// The server id (the SN).
+  final int id;
+
+  /// The activity id made on the phone.
+  final String clientId;
+}
+
+/// Sends submitted activities to the PRIMS backend and reads them back
+/// (/api/daily-work-reports).
 class ActivityApi {
   ActivityApi({
     required ApiConfig config,
@@ -37,6 +51,92 @@ class ActivityApi {
   }) : _api = ApiClient(config: config, client: client, timeout: timeout);
 
   final ApiClient _api;
+  static const _readTimeout = Duration(seconds: 30);
+  static const _pageSize = 200;
+
+  Map<String, String> _headers(String token) =>
+      {'Authorization': 'Bearer $token', 'Accept': 'application/json'};
+
+  /// Every report this user submitted, newest first. Throws [ApiException].
+  Future<List<ServerReportSummary>> listMine(String token) async {
+    final found = <ServerReportSummary>[];
+    while (true) {
+      final json = await _api.send(
+        '/api/daily-work-reports',
+        (url) => _api.httpClient.get(
+          url.replace(queryParameters: {
+            'mine': 'true',
+            'limit': '$_pageSize',
+            'offset': '${found.length}',
+          }),
+          headers: _headers(token),
+        ),
+        timeout: _readTimeout,
+      );
+      final reports = json['reports'];
+      final total = json['total'];
+      if (reports is! List || total is! int) throw _unexpected;
+      for (final r in reports) {
+        if (r is! Map<String, dynamic>) throw _unexpected;
+        final id = r['id'];
+        final clientId = r['clientId'];
+        if (id is! int || clientId is! String) throw _unexpected;
+        found.add(ServerReportSummary(id: id, clientId: clientId));
+      }
+      if (reports.isEmpty || found.length >= total) return found;
+    }
+  }
+
+  /// One report in full, as the server sends it. Throws [ApiException].
+  Future<Map<String, dynamic>> getReport(String token, int id) async {
+    final json = await _api.send(
+      '/api/daily-work-reports/$id',
+      (url) => _api.httpClient.get(url, headers: _headers(token)),
+      timeout: _readTimeout,
+    );
+    final report = json['report'];
+    if (report is! Map<String, dynamic>) throw _unexpected;
+    return report;
+  }
+
+  /// A photo file, from its url in the report (/api/...). Throws
+  /// [ApiException].
+  Future<Uint8List> downloadPhoto(String token, String path) async {
+    final configError = _api.config.error;
+    if (configError != null) {
+      throw ApiException(ApiErrorKind.config, configError);
+    }
+    final http.Response res;
+    try {
+      res = await _api.httpClient
+          .get(_api.config.endpoint(path),
+              headers: {'Authorization': 'Bearer $token'})
+          .timeout(const Duration(minutes: 2));
+    } on TimeoutException {
+      throw const ApiException(ApiErrorKind.network,
+          'A photo took too long to download. Try again later.');
+    } on http.ClientException {
+      throw _photoUnreachable;
+    } on IOException {
+      throw _photoUnreachable;
+    }
+    if (res.statusCode == 200) return res.bodyBytes;
+    throw switch (res.statusCode) {
+      401 => const ApiException(ApiErrorKind.unauthorized,
+          'Session expired, please sign in again.', statusCode: 401),
+      >= 400 && < 500 => ApiException(ApiErrorKind.rejected,
+          'A photo could not be downloaded (${res.statusCode}).',
+          statusCode: res.statusCode),
+      _ => ApiException(ApiErrorKind.server,
+          'Server error (${res.statusCode}). Try again later.',
+          statusCode: res.statusCode),
+    };
+  }
+
+  static const _unexpected =
+      ApiException(ApiErrorKind.server, 'Unexpected reply from the server.');
+  static const _photoUnreachable = ApiException(ApiErrorKind.network,
+      "Can't reach the server to download a photo. Try again later.");
 
   /// Sends [activity] with its photos. [photoFile] gives the file of a photo
   /// name; photos whose file is gone are left out. Throws [ApiException].
@@ -115,4 +215,108 @@ Map<String, dynamic> uploadJson(Activity a, {required Set<String> photos}) {
     'updatedAt': toMalaysiaIso(a.updatedAt),
     'submittedAt': toMalaysiaIso(a.submittedAt ?? a.updatedAt),
   };
+}
+
+/// The phone's copy of a report read from the server (see
+/// [ActivityApi.getReport]), for a phone that doesn't have it, e.g. after
+/// the app was reinstalled. [beforePhotos] and [afterPhotos] are the names
+/// of its downloaded photos. Throws [FormatException] when a field is wrong.
+Activity activityFromServer(
+  Map<String, dynamic> json, {
+  required int userId,
+  required List<String> beforePhotos,
+  required List<String> afterPhotos,
+}) {
+  T field<T>(Map<String, dynamic> map, String key) {
+    final value = map[key];
+    if (value is T) return value;
+    throw FormatException('The report has no valid "$key".');
+  }
+
+  DateTime time(Map<String, dynamic> map, String key) {
+    final value = DateTime.tryParse(field<String>(map, key));
+    if (value == null) throw FormatException('The report has no valid "$key".');
+    return value;
+  }
+
+  double? number(Map<String, dynamic> map, String key) {
+    final value = map[key];
+    if (value == null) return null;
+    if (value is num) return value.toDouble();
+    throw FormatException('The report has no valid "$key".');
+  }
+
+  List<Map<String, dynamic>> rows(String key) => [
+        for (final row in field<List>(json, key))
+          if (row is Map<String, dynamic>) row
+      ];
+
+  List<ResourceRow> resources(String key) => [
+        for (final r in rows(key))
+          ResourceRow(
+            id: '${r['id']}',
+            code: field<String>(r, 'code'),
+            description: r['description'] as String? ?? '',
+            quantity: number(r, 'quantity') ?? 0,
+            unit: r['unit'] as String? ?? '',
+            remarks: r['remarks'] as String? ?? '',
+          ),
+      ];
+
+  final date = parseIsoDay(field<String>(json, 'date'));
+  if (date == null) throw const FormatException('The report has no valid "date".');
+  final location = field<Map<String, dynamic>>(json, 'location');
+  final submittedAt = time(json, 'submittedAt');
+
+  return Activity(
+    id: field<String>(json, 'clientId'),
+    userId: userId,
+    createdAt: time(json, 'createdAt'),
+    updatedAt: time(json, 'updatedAt'),
+    date: date,
+    rmuCode: field<String>(json, 'rmuCode'),
+    rmuName: field<String>(json, 'rmuName'),
+    division: json['division'] as String? ?? '',
+    package: field<int>(json, 'package'),
+    crewName: field<String>(json, 'crewName'),
+    sn: field<int>(json, 'sn'),
+    accomplishments: [
+      for (final r in rows('accomplishments'))
+        AccomplishmentRow(
+          id: '${r['id']}',
+          activityCode: field<String>(r, 'activityCode'),
+          activityDescription: r['activityDescription'] as String? ?? '',
+          routeNo: r['routeNo'] as String? ?? '',
+          chainageFrom: r['chainageFrom'] as String? ?? '',
+          chainageTo: r['chainageTo'] as String? ?? '',
+          siteRef: r['siteRef'] as String? ?? '',
+          arrive: r['arrive'] as String? ?? '',
+          depart: r['depart'] as String? ?? '',
+          length: number(r, 'length'),
+          width: number(r, 'width'),
+          depth: number(r, 'depth'),
+          quantity: number(r, 'quantity'),
+          unit: r['unit'] as String? ?? '',
+          remarks: r['remarks'] as String? ?? '',
+        ),
+    ],
+    labour: resources('labour'),
+    equipment: resources('equipment'),
+    material: resources('material'),
+    generalRemarks: json['generalRemarks'] as String? ?? '',
+    beforePhotos: beforePhotos,
+    afterPhotos: afterPhotos,
+    location: SiteLocation(
+      lat: field<num>(location, 'lat').toDouble(),
+      lng: field<num>(location, 'lng').toDouble(),
+      accuracy: number(location, 'accuracy'),
+      capturedAt: time(location, 'capturedAt'),
+      source: LocationSource.values.asNameMap()[location['source']] ??
+          LocationSource.button,
+    ),
+    status: ActivityStatus.submitted,
+    submittedAt: submittedAt,
+    uploadedAt: DateTime.tryParse(json['receivedAt'] as String? ?? '') ??
+        submittedAt,
+  );
 }
