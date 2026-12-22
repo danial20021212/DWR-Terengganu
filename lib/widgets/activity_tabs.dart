@@ -678,11 +678,19 @@ class ApprovalTab extends StatelessWidget {
         SliverToBoxAdapter(
           child: activity.isUploaded
               ? Card(
-                  color: theme.colorScheme.secondaryContainer,
+                  color: activity.isApprovalCompleted
+                      ? Colors.green.shade50
+                      : theme.colorScheme.secondaryContainer,
                   child: ListTile(
-                    leading: const Icon(Icons.hourglass_top),
-                    title: const Text('Submitted, waiting for approval'),
+                    leading: activity.isApprovalCompleted
+                        ? const Icon(Icons.verified, color: Colors.green)
+                        : const Icon(Icons.hourglass_top),
+                    title: Text(switch (activity.pendingWith) {
+                      final step? => 'Pending approval by ${step.party}',
+                      null => 'Completed, approved by all',
+                    }),
                     subtitle: Text(
+                      'Status: ${activity.approvalStatusLabel}. '
                       '${activity.submittedAt == null ? '' : 'Submitted ${formatDateTime(activity.submittedAt!)}. '}'
                       '${activity.uploadedAt == null ? '' : 'Received by the server ${formatDateTime(activity.uploadedAt!)}. '}'
                       'SN ${activity.sn}. It can no longer be edited.',
@@ -758,28 +766,49 @@ class ApprovalTab extends StatelessWidget {
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(4, 24, 4, 8),
-            child: Text('Approval line', style: theme.textTheme.titleMedium),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Approval line', style: theme.textTheme.titleMedium),
+                const SizedBox(height: 4),
+                Text(
+                  'Each approval moves the status one step, from '
+                  '0/${approvalLine.length} pending to '
+                  '${approvalLine.length}/${approvalLine.length} completed. '
+                  'A rejection keeps it where it is.',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
           ),
         ),
         SliverList.builder(
           itemCount: approvalLine.length,
           itemBuilder: (context, i) {
             final step = approvalLine[i];
-            final signed = i < activity.approvalLog.length;
+            final approved = activity.isUploaded && i < activity.approvalsDone;
+            final pending = activity.pendingWith == step;
             return ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 4),
               leading: CircleAvatar(
-                backgroundColor: signed ? Colors.green : null,
-                foregroundColor: signed ? Colors.white : null,
+                backgroundColor: approved
+                    ? Colors.green
+                    : pending
+                        ? theme.colorScheme.primary
+                        : null,
+                foregroundColor: approved
+                    ? Colors.white
+                    : pending
+                        ? theme.colorScheme.onPrimary
+                        : null,
                 child: Text('${step.slot}'),
               ),
-              title: Text('${step.action} · ${step.designation}'),
-              subtitle: Text(step.party),
+              title: Text(step.party),
               trailing: Text(
-                signed
-                    ? 'Signed'
-                    : activity.isSubmitted
-                        ? 'Waiting'
+                approved
+                    ? 'Approved'
+                    : pending
+                        ? 'Pending'
                         : '-',
                 style: theme.textTheme.labelLarge,
               ),

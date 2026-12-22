@@ -35,6 +35,7 @@ class Activity {
     this.status = ActivityStatus.draft,
     this.submittedAt,
     this.uploadedAt,
+    this.approvalStatus,
     this.uploadError,
     this.lastSection = ActivitySection.accomplishment,
   });
@@ -86,6 +87,10 @@ class Activity {
   /// When the server received it. Null until uploaded.
   final DateTime? uploadedAt;
 
+  /// The server's status, e.g. "1/3 pending" or "3/3 completed": how many
+  /// steps of [approvalLine] have approved. Null until the server sends one.
+  final String? approvalStatus;
+
   /// Why the server sent it back to the drafts, shown until it is
   /// submitted again.
   final String? uploadError;
@@ -101,6 +106,31 @@ class Activity {
 
   /// Submitted on the phone, but not sent to the server yet.
   bool get waitingToUpload => isSubmitted && sn == null;
+
+  /// How many steps of [approvalLine] have approved, read from
+  /// [approvalStatus]. 0 while the server has not sent a status.
+  int get approvalsDone {
+    final done = int.tryParse(approvalStatus?.split('/').first.trim() ?? '');
+    return (done ?? 0).clamp(0, approvalLine.length);
+  }
+
+  /// On the server and approved by every step of [approvalLine].
+  bool get isApprovalCompleted =>
+      isUploaded && approvalsDone == approvalLine.length;
+
+  /// The step whose approval the report waits for. Null before it is on the
+  /// server, and once it is completed.
+  ApprovalStep? get pendingWith => isUploaded && !isApprovalCompleted
+      ? approvalLine[approvalsDone]
+      : null;
+
+  /// The status as the server stores it, e.g. "1/3 pending".
+  String get approvalStatusLabel {
+    final steps = approvalLine.length;
+    return isApprovalCompleted
+        ? '$steps/$steps completed'
+        : '$approvalsDone/$steps pending';
+  }
 
   int get weekNo => isoWeek(date);
 
@@ -189,6 +219,7 @@ class Activity {
     Object? submittedAt = _keep,
     int? sn,
     DateTime? uploadedAt,
+    String? approvalStatus,
     Object? uploadError = _keep,
     ActivitySection? lastSection,
   }) {
@@ -220,6 +251,7 @@ class Activity {
           ? this.submittedAt
           : submittedAt as DateTime?,
       uploadedAt: uploadedAt ?? this.uploadedAt,
+      approvalStatus: approvalStatus ?? this.approvalStatus,
       uploadError: identical(uploadError, _keep)
           ? this.uploadError
           : uploadError as String?,
@@ -280,6 +312,7 @@ class Activity {
         'status': status.name,
         'submittedAt': submittedAt?.toUtc().toIso8601String(),
         'uploadedAt': uploadedAt?.toUtc().toIso8601String(),
+        'approvalStatus': approvalStatus,
         'uploadError': uploadError,
         'lastSection': lastSection.name,
       };
@@ -322,6 +355,7 @@ class Activity {
           ActivityStatus.draft,
       submittedAt: _time(json['submittedAt']),
       uploadedAt: _time(json['uploadedAt']),
+      approvalStatus: json['approvalStatus'] as String?,
       uploadError: json['uploadError'] as String?,
       lastSection: ActivitySection.values.asNameMap()[json['lastSection']] ??
           ActivitySection.accomplishment,

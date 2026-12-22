@@ -97,15 +97,17 @@ class _ActivityPageState extends State<ActivityPage>
     widget.store.update(_activity.id, (a) => a.copyWith(lastSection: section));
   }
 
-  /// The uploader sent this activity, or the server sent it back to the
-  /// drafts: show the saved copy.
+  /// The uploader sent this activity, the server sent it back to the
+  /// drafts, or its approval status changed: show the saved copy.
   Future<void> _uploaderChanged() async {
     if (!mounted) return;
     setState(() {}); // Uploading or not, shown in the Approval tab.
     if (!_activity.isSubmitted) return;
     final saved = await widget.store.get(_activity.id);
     if (saved == null || !mounted) return;
-    if (saved.sn != _activity.sn || saved.status != _activity.status) {
+    if (saved.sn != _activity.sn ||
+        saved.status != _activity.status ||
+        saved.approvalStatus != _activity.approvalStatus) {
       setState(() => _activity = saved.copyWith(lastSection: _section));
     }
   }
@@ -821,13 +823,20 @@ class _StatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (icon, label, color) = activity.isUploaded
-        ? (Icons.cloud_done, 'Submitted', Colors.green.shade100)
-        : activity.waitingToUpload
-            ? (Icons.cloud_upload, 'Waiting to upload', Colors.blue.shade100)
-            : activity.uploadError != null
-                ? (Icons.error_outline, 'Sent back', Colors.red.shade100)
-                : (Icons.edit_note, 'Draft', Colors.orange.shade100);
+    // On the server, the chip shows the approval status, e.g. "1/3 pending".
+    final (icon, label, color) = activity.isApprovalCompleted
+            ? (Icons.verified, activity.approvalStatusLabel,
+                Colors.green.shade100)
+            : activity.isUploaded
+                ? (Icons.hourglass_top, activity.approvalStatusLabel,
+                    Colors.yellow.shade100)
+                : activity.waitingToUpload
+                    ? (Icons.cloud_upload, 'Waiting to upload',
+                        Colors.blue.shade100)
+                    : activity.uploadError != null
+                        ? (Icons.error_outline, 'Sent back',
+                            Colors.red.shade100)
+                        : (Icons.edit_note, 'Draft', Colors.orange.shade100);
     return Chip(
       visualDensity: VisualDensity.compact,
       avatar: Icon(icon, size: 18),

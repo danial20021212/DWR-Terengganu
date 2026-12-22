@@ -133,24 +133,18 @@ CodedItem? itemByCode(List<CodedItem> list, String? code) {
 
 /// One step of the approval line.
 class ApprovalStep {
-  const ApprovalStep(this.slot, this.action, this.party, this.designation);
+  const ApprovalStep(this.slot, this.party);
 
   final int slot;
-  final String action;
   final String party;
-  final String designation;
 }
 
-const contractor = 'Contractor';
-const engineeringConsultant = 'S.O. / Engineering Consultant';
-
-/// The six signatures a daily work report collects, in order (from the web
-/// system's dwrApprovalLine.js).
+/// Who approves a submitted report, in order. The server's status counts the
+/// approvals so far: 0/3 pending (waiting for the Service Provider), 1/3
+/// pending, 2/3 pending, then 3/3 completed once JKR approves. A rejection
+/// leaves the status where it is.
 const approvalLine = <ApprovalStep>[
-  ApprovalStep(1, 'Recorded by', contractor, 'Crew Leader'),
-  ApprovalStep(2, 'Verified by', contractor, 'Junior Operation Executive'),
-  ApprovalStep(3, 'Verified by', contractor, 'Operation Manager'),
-  ApprovalStep(4, 'Verified by', engineeringConsultant, 'Project Engineer'),
-  ApprovalStep(5, 'Processed by', engineeringConsultant, 'Design Engineer'),
-  ApprovalStep(6, 'Agreed by', engineeringConsultant, 'Penolong Jurutera Awam'),
+  ApprovalStep(1, 'Service Provider'),
+  ApprovalStep(2, 'Engineering Consultant'),
+  ApprovalStep(3, 'JKR'),
 ];

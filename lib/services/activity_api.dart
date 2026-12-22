@@ -19,11 +19,15 @@ class UploadResult {
     required this.sn,
     required this.receivedAt,
     required this.alreadyReceived,
+    this.status,
   });
 
   /// The serial number the server gave the activity.
   final int sn;
   final DateTime receivedAt;
+
+  /// The approval status, e.g. "0/3 pending". Null if the server sent none.
+  final String? status;
 
   /// The server had it already from an earlier try.
   final bool alreadyReceived;
@@ -31,13 +35,20 @@ class UploadResult {
 
 /// One of the user's reports on the server, as listed.
 class ServerReportSummary {
-  const ServerReportSummary({required this.id, required this.clientId});
+  const ServerReportSummary({
+    required this.id,
+    required this.clientId,
+    this.status,
+  });
 
   /// The server id (the SN).
   final int id;
 
   /// The activity id made on the phone.
   final String clientId;
+
+  /// The approval status, e.g. "1/3 pending". Null if the server sent none.
+  final String? status;
 }
 
 /// Sends submitted activities to the PRIMS backend and reads them back
@@ -81,7 +92,12 @@ class ActivityApi {
         final id = r['id'];
         final clientId = r['clientId'];
         if (id is! int || clientId is! String) throw _unexpected;
-        found.add(ServerReportSummary(id: id, clientId: clientId));
+        final status = r['status'];
+        found.add(ServerReportSummary(
+          id: id,
+          clientId: clientId,
+          status: status is String ? status : null,
+        ));
       }
       if (reports.isEmpty || found.length >= total) return found;
     }
@@ -175,10 +191,12 @@ class ActivityApi {
       throw const ApiException(
           ApiErrorKind.server, 'Unexpected reply from the server.');
     }
+    final status = report is Map<String, dynamic> ? report['status'] : null;
     return UploadResult(
       sn: sn,
       receivedAt: receivedAt,
       alreadyReceived: json['alreadyReceived'] == true,
+      status: status is String ? status : null,
     );
   }
 }
@@ -318,5 +336,6 @@ Activity activityFromServer(
     submittedAt: submittedAt,
     uploadedAt: DateTime.tryParse(json['receivedAt'] as String? ?? '') ??
         submittedAt,
+    approvalStatus: json['status'] is String ? json['status'] as String : null,
   );
 }

@@ -68,7 +68,11 @@ final testServer = ApiConfig.parse('http://test.local', allowHttp: true);
 http.Response accepted(int sn) => http.Response(
       jsonEncode({
         'alreadyReceived': false,
-        'report': {'sn': sn, 'receivedAt': '2026-12-18T10:10:00+08:00'},
+        'report': {
+          'sn': sn,
+          'receivedAt': '2026-12-18T10:10:00+08:00',
+          'status': '0/3 pending',
+        },
       }),
       201,
       headers: {'content-type': 'application/json'},
@@ -84,6 +88,7 @@ http.Response refused(int status, String detail) => http.Response(
 Map<String, dynamic> serverReport({
   int sn = 41,
   String clientId = 'from-server',
+  String status = '0/3 pending',
   List<Map<String, dynamic>> photos = const [],
 }) =>
     {
@@ -91,7 +96,7 @@ Map<String, dynamic> serverReport({
       'sn': sn,
       'referenceNumber': 'P3/304/Mukah/2026/Dec/Danial/$sn',
       'clientId': clientId,
-      'status': 'submitted',
+      'status': status,
       'date': '2026-12-19',
       'package': 3,
       'rmuCode': '304',
@@ -155,7 +160,7 @@ MockClientHandler fakeServer({
           'offset': offset,
           'reports': [
             for (final r in stored.skip(offset).take(limit))
-              {'id': r['id'], 'clientId': r['clientId']},
+              {'id': r['id'], 'clientId': r['clientId'], 'status': r['status']},
           ],
         });
       }
@@ -325,6 +330,7 @@ void main() {
       ).copyWith(
         generalRemarks: '1. PREMIX=9000KG',
         afterPhotos: const ['photo_2.jpg'],
+        approvalStatus: '2/3 pending',
       );
       final copy = Activity.fromJson(
           jsonDecode(jsonEncode(a.toJson())) as Map<String, dynamic>);
@@ -342,6 +348,33 @@ void main() {
       expect(copy.location!.source, LocationSource.photo);
       expect(copy.location!.accuracy, 8);
       expect(copy.rowCount(ActivitySection.images), 2);
+      expect(copy.approvalStatus, '2/3 pending');
+    });
+
+    test('the approval status says who the report waits for', () {
+      expect(sample().pendingWith, isNull); // a draft
+      expect(submittedSample().pendingWith, isNull); // not uploaded yet
+
+      final uploaded = submittedSample().copyWith(sn: 41);
+      final pending = <String?, (String, String)>{
+        null: ('Service Provider', '0/3 pending'), // server sent no status
+        '0/3 pending': ('Service Provider', '0/3 pending'),
+        '1/3 pending': ('Engineering Consultant', '1/3 pending'),
+        '2/3 pending': ('JKR', '2/3 pending'),
+      };
+      for (final MapEntry(key: status, value: (party, label))
+          in pending.entries) {
+        final a = uploaded.copyWith(approvalStatus: status);
+        expect(a.pendingWith?.party, party, reason: '$status');
+        expect(a.approvalStatusLabel, label, reason: '$status');
+        expect(a.isApprovalCompleted, isFalse, reason: '$status');
+      }
+
+      final done = uploaded.copyWith(approvalStatus: '3/3 completed');
+      expect(done.isApprovalCompleted, isTrue);
+      expect(done.pendingWith, isNull);
+      expect(done.approvalsDone, 3);
+      expect(done.approvalStatusLabel, '3/3 completed');
     });
 
     test('old drafts give their one activity to their rows', () {
@@ -528,6 +561,8 @@ void main() {
       expect(mine.sn, 31);
       expect(mine.isUploaded, isTrue);
       expect(mine.uploadedAt, DateTime.utc(2026, 12, 18, 2, 10));
+      expect(mine.approvalStatus, '0/3 pending');
+      expect(mine.pendingWith!.party, 'Service Provider');
       expect((await store.get('draft'))!.sn, isNull);
       expect((await store.get('other'))!.sn, isNull);
       expect(uploader.problem, isNull);
@@ -646,6 +681,7 @@ void main() {
       expect(a.userId, user.id);
       expect(a.isUploaded, isTrue);
       expect(a.sn, 41);
+      expect(a.approvalStatus, '0/3 pending');
       expect(a.referenceNumber, 'P3/304/Mukah/2026/Dec/Danial/41');
       expect(a.date, DateTime(2026, 12, 19));
       expect(a.generalRemarks, 'Siap.');
@@ -685,6 +721,24 @@ void main() {
 
       expect(requests, ['/api/daily-work-reports']);
       expect((await store.get('a1'))!.crewName, 'test'); // phone copy kept
+    });
+
+    test('an approval made on the server reaches the phone', () async {
+      final store = ActivityStore(storage: MemoryTextStorage());
+      await store.save(
+          submittedSample().copyWith(sn: 41, approvalStatus: '0/3 pending'));
+      final uploader = uploaderFor(store,
+          server: fakeServer(stored: [
+            serverReport(clientId: 'a1', status: '2/3 pending'),
+          ]));
+
+      await uploader.uploadAll(user.id);
+
+      final a = (await store.get('a1'))!;
+      expect(a.approvalStatus, '2/3 pending');
+      expect(a.pendingWith!.party, 'JKR');
+      expect(a.crewName, 'test'); // only the status is taken
+      expect(uploader.problem, isNull);
     });
 
     test('a photo that will not download: nothing saved, tried next time',
@@ -973,9 +1027,42 @@ void main() {
       // Sent to the (test) server straight away, which gave it SN 15.
       expect(saved.sn, 15);
       expect(find.text('Edit Details'), findsNothing);
-      expect(find.text('Submitted, waiting for approval'), findsOneWidget);
+      expect(find.text('Pending approval by Service Provider'), findsOneWidget);
+      expect(find.textContaining('Status: 0/3 pending.'), findsOneWidget);
       expect(find.textContaining('SN 15'), findsWidgets);
       expect(find.text('P3/304/Mukah/2026/Dec/test/15'), findsOneWidget);
+    });
+
+    testWidgets('the Approval tab shows how far along the approval line it is',
+        (tester) async {
+      phoneScreen(tester);
+      final store = ActivityStore(storage: MemoryTextStorage());
+      Future<void> open(String status) async {
+        final a = submittedSample().copyWith(
+          sn: 41,
+          approvalStatus: status,
+          lastSection: ActivitySection.approval,
+        );
+        await store.save(a);
+        await tester.pumpWidget(
+            MaterialApp(key: UniqueKey(), home: page(store, a)));
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(find.text('JKR'), 100,
+            scrollable: find.byType(Scrollable).last);
+      }
+
+      await open('1/3 pending');
+      expect(find.text('Pending approval by Engineering Consultant'),
+          findsOneWidget);
+      expect(find.text('1/3 pending'), findsOneWidget); // the status chip
+      expect(find.text('Approved'), findsOneWidget); // the Service Provider
+      expect(find.text('Pending'), findsOneWidget); // the Engineering Consultant
+
+      await open('3/3 completed');
+      expect(find.text('Completed, approved by all'), findsOneWidget);
+      expect(find.text('3/3 completed'), findsOneWidget);
+      expect(find.text('Approved'), findsNWidgets(3));
+      expect(find.text('Pending'), findsNothing);
     });
 
     testWidgets('offline, a submitted activity waits and can be retried',

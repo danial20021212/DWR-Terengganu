@@ -11,7 +11,8 @@ import 'photo_store.dart';
 /// - sends submitted activities, oldest first. They wait on the phone until
 ///   that works.
 /// - then fetches the user's reports the phone doesn't have (e.g. after the
-///   app was reinstalled), with their photos.
+///   app was reinstalled), with their photos, and takes the approval status
+///   of the ones it has.
 /// It runs when the app opens or comes back, after Submit, on pull to
 /// refresh and from "Upload now".
 class ActivityUploader extends ChangeNotifier {
@@ -97,6 +98,7 @@ class ActivityUploader extends ChangeNotifier {
               ? a.copyWith(
                   sn: result.sn,
                   uploadedAt: result.receivedAt,
+                  approvalStatus: result.status,
                   uploadError: null,
                 )
               : null,
@@ -134,16 +136,35 @@ class ActivityUploader extends ChangeNotifier {
     return null;
   }
 
-  /// Saves the user's server reports that are not on the phone. Returns why
-  /// it stopped, or null.
+  /// Saves the user's server reports that are not on the phone, and updates
+  /// the approval status of the ones that are. Returns why it stopped, or
+  /// null.
   Future<String?> _fetchMissing(int userId) async {
     final token = this.token();
     if (token == null) return sessionExpiredMessage;
     try {
-      final onPhone = {for (final a in await store.load(userId)) a.id};
-      final missing = (await api.listMine(token))
-          .where((r) => !onPhone.contains(r.clientId))
-          .toList();
+      final onPhone = {for (final a in await store.load(userId)) a.id: a};
+      final mine = await api.listMine(token);
+
+      var statusChanged = false;
+      for (final summary in mine) {
+        final status = summary.status;
+        final activity = onPhone[summary.clientId];
+        if (status == null ||
+            activity == null ||
+            activity.approvalStatus == status) {
+          continue;
+        }
+        await store.update(
+          activity.id,
+          (a) => a.isUploaded ? a.copyWith(approvalStatus: status) : null,
+        );
+        statusChanged = true;
+      }
+      if (statusChanged) notifyListeners();
+
+      final missing =
+          mine.where((r) => !onPhone.containsKey(r.clientId)).toList();
       for (final summary in missing) {
         final report = await api.getReport(token, summary.id);
         final Activity activity;
