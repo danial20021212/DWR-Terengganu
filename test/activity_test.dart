@@ -110,7 +110,7 @@ Map<String, dynamic> serverReport({
           'id': 4, 'activityCode': '1012', 'activityDescription': 'Cold Patch',
           'routeNo': '22', 'chainageFrom': '1', 'chainageTo': '12',
           'siteRef': 'R', 'arrive': null, 'depart': '11:30', 'length': 2,
-          'width': null, 'depth': null, 'quantity': 1, 'unit': 'm2',
+          'width': null, 'depth': null, 'productionValue': 1, 'unit': 'm2',
           'remarks': '',
         },
       ],
@@ -239,7 +239,7 @@ const route = AccomplishmentRow(
   length: 10.5,
   width: 2.3,
   depth: 0.05,
-  quantity: 24.15,
+  productionValue: 24.15,
   unit: 'm2',
   remarks: 'Near the school',
 );
@@ -337,7 +337,7 @@ void main() {
 
       expect(copy.referenceNumber, a.referenceNumber);
       expect(copy.date, DateTime(2026, 12, 18));
-      expect(copy.accomplishments.single.quantity, 24.15);
+      expect(copy.accomplishments.single.productionValue, 24.15);
       expect(copy.accomplishments.single.chainage, '0+200 ~ 0+300');
       expect(copy.labour.single.description, 'Driver');
       expect(copy.generalRemarks, '1. PREMIX=9000KG');
@@ -388,6 +388,13 @@ void main() {
       expect(copy.accomplishments.single.activityCode, '1011');
       expect(copy.activitySummary, '1011 - Pothole Repair');
       expect(copy.mainActivityCode, '1011');
+    });
+
+    test('drafts saved before the rename keep their production value', () {
+      final row = AccomplishmentRow.fromJson(
+          {'id': 'old', 'routeNo': 'Q1', 'quantity': 12.5, 'unit': 'm2'});
+      expect(row.productionValue, 12.5);
+      expect(row.toJson()['productionValue'], 12.5);
     });
 
     test('every accomplishment needs an activity to submit', () {
@@ -503,7 +510,8 @@ void main() {
       final row = (json['accomplishments'] as List).single as Map;
       expect(row['activityCode'], '3018');
       expect(row['routeNo'], 'Q1289');
-      expect(row['quantity'], 24.15);
+      expect(row['productionValue'], 24.15);
+      expect(row.containsKey('quantity'), isFalse);
       expect(((json['labour'] as List).single as Map)['code'], 'L03');
       expect(json['equipment'], isEmpty);
       final location = json['location'] as Map;
@@ -861,7 +869,7 @@ void main() {
       expect(find.text('3018 - Shallow Patching'), findsOneWidget);
       expect(find.text('Route Q1289'), findsOneWidget);
       final saved = (await store.load(user.id)).single;
-      expect(saved.accomplishments.single.quantity, 25);
+      expect(saved.accomplishments.single.productionValue, 25);
       expect(saved.accomplishments.single.activityCode, '3018');
 
       // A second row starts with the same activity.
