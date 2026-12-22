@@ -390,7 +390,7 @@ class AccomplishmentRow {
     this.length,
     this.width,
     this.depth,
-    this.quantity,
+    this.productionValue,
     this.unit = 'm2',
     this.remarks = '',
   });
@@ -420,7 +420,7 @@ class AccomplishmentRow {
   final double? depth;
 
   /// The production value, in [unit].
-  final double? quantity;
+  final double? productionValue;
   final String unit;
   final String remarks;
 
@@ -457,7 +457,7 @@ class AccomplishmentRow {
         'length': length,
         'width': width,
         'depth': depth,
-        'quantity': quantity,
+        'productionValue': productionValue,
         'unit': unit,
         'remarks': remarks,
       };
@@ -476,7 +476,9 @@ class AccomplishmentRow {
         length: _number(json['length']),
         width: _number(json['width']),
         depth: _number(json['depth']),
-        quantity: _number(json['quantity']),
+        // Drafts saved before the rename call it quantity.
+        productionValue:
+            _number(json['productionValue'] ?? json['quantity']),
         unit: json['unit'] as String? ?? '',
         remarks: json['remarks'] as String? ?? '',
       );

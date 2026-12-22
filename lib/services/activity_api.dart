@@ -295,7 +295,7 @@ Activity activityFromServer(
           length: number(r, 'length'),
           width: number(r, 'width'),
           depth: number(r, 'depth'),
-          quantity: number(r, 'quantity'),
+          productionValue: number(r, 'productionValue'),
           unit: r['unit'] as String? ?? '',
           remarks: r['remarks'] as String? ?? '',
         ),

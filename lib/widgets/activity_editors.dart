@@ -143,8 +143,8 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
       TextEditingController(text: formatNumber(widget.row?.width));
   late final _depth =
       TextEditingController(text: formatNumber(widget.row?.depth));
-  late final _quantity =
-      TextEditingController(text: formatNumber(widget.row?.quantity));
+  late final _value =
+      TextEditingController(text: formatNumber(widget.row?.productionValue));
   late final _remarks = TextEditingController(text: widget.row?.remarks);
   late String _siteRef = widget.row?.siteRef ?? '';
   late String _arrive = widget.row?.arrive ?? '';
@@ -152,8 +152,8 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
   late String _unit = _startUnit();
 
   // The production value follows the size until the worker types their own.
-  late bool _quantityTyped = widget.row?.quantity != null &&
-      formatNumber(_autoQuantity()) != _quantity.text;
+  late bool _valueTyped = widget.row?.productionValue != null &&
+      formatNumber(_autoValue()) != _value.text;
 
   /// A saved row keeps its unit; a new row takes its activity's.
   String _startUnit() {
@@ -171,7 +171,7 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
 
   @override
   void dispose() {
-    for (final c in [_route, _from, _to, _length, _width, _depth, _quantity,
+    for (final c in [_route, _from, _to, _length, _width, _depth, _value,
         _remarks]) {
       c.dispose();
     }
@@ -182,7 +182,7 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
   /// m3, length for m; length in km for km, and length (km) × width (m) for
   /// 1000sqm. Null for other units (nos, mhrs: typed in) or when a needed
   /// size is missing.
-  double? _autoQuantity() {
+  double? _autoValue() {
     final l = _parse(_length.text);
     final w = _parse(_width.text);
     final d = _parse(_depth.text);
@@ -202,9 +202,9 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
   /// Until the worker types a production value, it follows the size and the
   /// unit, and is cleared when they no longer give one.
   void _sizeChanged() {
-    if (_quantityTyped) return;
-    final auto = _autoQuantity();
-    _quantity.text = auto == null ? '' : formatNumber(auto);
+    if (_valueTyped) return;
+    final auto = _autoValue();
+    _value.text = auto == null ? '' : formatNumber(auto);
   }
 
   Future<void> _pickTime(bool arrive) async {
@@ -251,7 +251,7 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
         length: _parse(_length.text),
         width: _parse(_width.text),
         depth: _parse(_depth.text),
-        quantity: _parse(_quantity.text),
+        productionValue: _parse(_value.text),
         unit: _unit,
         remarks: _remarks.text.trim(),
       )),
@@ -399,11 +399,11 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
             Expanded(
               flex: 3,
               child: _number(
-                _quantity,
+                _value,
                 'Production value',
                 required: true,
                 onChanged: (text) =>
-                    setState(() => _quantityTyped = text.trim().isNotEmpty),
+                    setState(() => _valueTyped = text.trim().isNotEmpty),
               ),
             ),
             _gap,
@@ -433,7 +433,7 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
             ),
           ],
         ),
-        if (!_quantityTyped)
+        if (!_valueTyped)
           Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(

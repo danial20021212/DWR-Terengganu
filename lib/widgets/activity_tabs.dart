@@ -197,7 +197,7 @@ class AccomplishmentTab extends StatelessWidget {
           _Empty(
             'No accomplishment yet.',
             hint: readOnly ? null : 'Tap Add accomplishment to add the work '
-                'done: activity, route, chainage and quantity.',
+                'done: activity, route, chainage and production value.',
             icon: Icons.checklist,
           )
         else
@@ -277,7 +277,7 @@ class _AccomplishmentDetails extends StatelessWidget {
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Text(formatNumber(row.quantity),
+              Text(formatNumber(row.productionValue),
                   style: theme.textTheme.titleLarge),
               Text(row.unit, style: theme.textTheme.bodySmall),
             ],
