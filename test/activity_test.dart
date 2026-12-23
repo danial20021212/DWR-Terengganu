@@ -857,8 +857,9 @@ void main() {
       await tester.enterText(
           find.widgetWithText(TextFormField, 'Route No *'), 'Q1289');
       await tester.enterText(
-          find.widgetWithText(TextFormField, 'Length'), '10');
-      await tester.enterText(find.widgetWithText(TextFormField, 'Width'), '2.5');
+          find.widgetWithText(TextFormField, 'Length *'), '10');
+      await tester.enterText(
+          find.widgetWithText(TextFormField, 'Width *'), '2.5');
       await tester.pump();
       // Production value is worked out from the size.
       expect(
@@ -894,10 +895,56 @@ void main() {
       expect(activityCodes.map((a) => a.code).toSet(), hasLength(38));
       expect(itemByCode(activityCodes, '1011')!.unit, 'm2');
       expect(itemByCode(activityCodes, '1032')!.unit, '1000sqm');
+      expect(itemByCode(activityCodes, '6052')!.unit, 'nos');
       expect(itemByCode(activityCodes, '9500')!.unit, '');
+      // A worked-out value comes out in the activity's own unit.
       for (final a in activityCodes) {
-        expect(units, contains(a.unit), reason: a.code);
+        if (a.formula.locked) expect(a.formula.unit, a.unit, reason: a.code);
       }
+    });
+
+    test('the activity table: which values are worked out, and how', () {
+      Formula formula(String code) => itemByCode(activityCodes, code)!.formula;
+      Set<Dimension> extras(String code) =>
+          itemByCode(activityCodes, code)!.extras;
+
+      // Lock Production Field ✗: typed in.
+      for (final code in [
+        '1051', '1061', '1071', '6052', '6062', '6063', //
+        '9091', '9093', '9194', '9195', '9500',
+      ]) {
+        expect(formula(code), Formula.typed, reason: code);
+      }
+      expect(activityCodes.where((a) => a.formula.locked), hasLength(27));
+
+      expect(formula('1012'), Formula.areaM2);
+      expect(extras('1012'), {Dimension.depth});
+      expect(formula('1021'), Formula.volumeM3);
+      expect(formula('1032'), Formula.area1000sqm);
+      expect(formula('1041'), Formula.lengthKm);
+      expect(formula('1073'), Formula.lengthM);
+      expect(formula('3015'), Formula.lengthOrWidthM);
+      expect(extras('3015'), {Dimension.depth});
+      expect(formula('3022'), Formula.lengthKm);
+      expect(extras('3022'), {Dimension.width});
+      expect(extras('3024'), {Dimension.width});
+      expect(formula('9092'), Formula.lengthKm);
+    });
+
+    test('a formula works out the value from the size as entered', () {
+      expect(Formula.areaM2.compute(length: 10, width: 2.5), 25);
+      expect(Formula.areaM2.compute(length: 10), isNull);
+      expect(Formula.volumeM3.compute(length: 2, width: 1.5, depth: 0.05),
+          0.15);
+      // km × m = 1000 m²: 0.2 km × 3 m = 600 m² = 0.6.
+      expect(Formula.area1000sqm.compute(length: 0.2, width: 3), 0.6);
+      expect(Formula.lengthKm.compute(length: 1.25, width: 4), 1.25);
+      expect(Formula.lengthOrWidthM.compute(length: 12, width: 3), 12);
+      expect(Formula.lengthOrWidthM.compute(width: 3), 3);
+      expect(Formula.lengthOrWidthM.compute(), isNull);
+      expect(Formula.typed.compute(length: 1, width: 1, depth: 1), isNull);
+      // To 3 decimals.
+      expect(Formula.areaM2.compute(length: 1.111, width: 1.111), 1.234);
     });
 
     testWidgets('choosing an activity sets its unit and works out the value',
@@ -911,36 +958,139 @@ void main() {
       await tester.tap(find.text('Add accomplishment'));
       await tester.pumpAndSettle();
 
+      final unitBox = find.byKey(const ValueKey('unit'));
+      final valueBox = find.descendant(
+          of: find.byKey(const ValueKey('productionValue')),
+          matching: find.byType(EditableText),
+          matchRoot: true);
+      // The box's texts are its label, Unit, and the unit itself.
       String unit() => tester
-          .widget<DropdownButtonFormField<String>>(
-              find.byType(DropdownButtonFormField<String>))
-          .initialValue!;
-      String quantity() => tester
-          .widget<TextFormField>(
-              find.widgetWithText(TextFormField, 'Production value *'))
-          .controller!
-          .text;
+          .widgetList<Text>(
+              find.descendant(of: unitBox, matching: find.byType(Text)))
+          .map((t) => t.data)
+          .singleWhere((text) => text != 'Unit')!;
+      EditableText value() => tester.widget<EditableText>(valueBox);
+      Finder field(String label) => find.widgetWithText(TextFormField, label);
 
       await chooseFromDropdown(tester, 'Activity *', '1011 - Pothole Repair');
       expect(unit(), 'm2');
-      await tester.enterText(
-          find.widgetWithText(TextFormField, 'Length'), '200');
-      await tester.enterText(find.widgetWithText(TextFormField, 'Width'), '3');
+      expect(find.text('Worked out from length (m) × width (m).'),
+          findsOneWidget);
+      // Depth is an extra: it may be filled in but doesn't count.
+      expect(field('Depth'), findsOneWidget);
+      await tester.enterText(field('Length *'), '200');
+      await tester.enterText(field('Width *'), '3');
+      await tester.enterText(field('Depth'), '0.05');
       await tester.pump();
-      expect(quantity(), '600');
+      expect(value().controller.text, '600');
+      // Locked: it can't be typed over.
+      expect(value().readOnly, isTrue);
 
-      // Grass cutting is in 1000 m²: 200 m × 3 m = 0.6.
+      // Grass cutting is length (km) × width (m), in 1000 m². The same
+      // length is now shown in km: 0.2 km × 3 m = 0.6.
       await chooseFromDropdown(
           tester, '1011 - Pothole Repair', '1032 - Shoulder Grass Cutting');
       expect(unit(), '1000sqm');
-      expect(quantity(), '0.6');
+      expect(tester.widget<TextFormField>(field('Length *')).controller!.text,
+          '0.2');
+      expect(find.text('km'), findsOneWidget);
+      expect(field('Depth'), findsNothing);
+      expect(value().controller.text, '0.6');
 
-      // Culverts are counted, so the value is typed in.
+      // Culverts are counted: no size, and the value is typed in.
       await chooseFromDropdown(tester, '1032 - Shoulder Grass Cutting',
           '1051 - Routine Culvert Maintenance');
       expect(unit(), 'nos');
-      expect(quantity(), '');
-      expect(find.text('nos'), findsWidgets);
+      expect(field('Length *'), findsNothing);
+      expect(field('Width *'), findsNothing);
+      expect(value().controller.text, '');
+      expect(value().readOnly, isFalse);
+      expect(find.text('Type in the value.'), findsOneWidget);
+    });
+
+    testWidgets('crack sealing takes the length, or else the width',
+        (tester) async {
+      phoneScreen(tester);
+      final store = ActivityStore(storage: MemoryTextStorage());
+      final a = sample(accomplishments: const []);
+      await store.save(a);
+      await tester.pumpWidget(MaterialApp(home: page(store, a)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add accomplishment'));
+      await tester.pumpAndSettle();
+      await chooseFromDropdown(tester, 'Activity *', '3015 - Crack Sealing');
+      await tester.enterText(
+          find.widgetWithText(TextFormField, 'Route No *'), 'Q1');
+
+      // Neither given: the length field asks for one of them.
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(find.text('Length or width'), findsOneWidget);
+
+      final value = find.descendant(
+          of: find.byKey(const ValueKey('productionValue')),
+          matching: find.byType(EditableText));
+      String shown() => tester.widget<EditableText>(value).controller.text;
+      await tester.enterText(find.widgetWithText(TextFormField, 'Width'), '3');
+      await tester.pump();
+      expect(shown(), '3');
+      await tester.enterText(
+          find.widgetWithText(TextFormField, 'Length'), '12.5');
+      await tester.pump();
+      expect(shown(), '12.5');
+
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      final row = (await store.load(a.userId)).single.accomplishments.single;
+      expect(row.productionValue, 12.5);
+      expect(row.unit, 'm');
+      expect(row.length, 12.5);
+      expect(row.width, 3);
+    });
+
+    testWidgets('a length in km is saved in metres, unused sizes are dropped',
+        (tester) async {
+      phoneScreen(tester);
+      final store = ActivityStore(storage: MemoryTextStorage());
+      final a = sample(accomplishments: const []);
+      await store.save(a);
+      await tester.pumpWidget(MaterialApp(home: page(store, a)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add accomplishment'));
+      await tester.pumpAndSettle();
+      Finder field(String label) => find.widgetWithText(TextFormField, label);
+
+      // Filled in for patching, then the activity is changed to 3022.
+      await chooseFromDropdown(tester, 'Activity *', '3018 - Shallow Patching');
+      await tester.enterText(field('Route No *'), 'Q1');
+      await tester.enterText(field('Length *'), '1250');
+      await tester.enterText(field('Width *'), '4');
+      await tester.enterText(field('Depth'), '0.05');
+      await tester.pump();
+      await chooseFromDropdown(tester, '3018 - Shallow Patching',
+          '3022 - Reshape Unpaved Roadway');
+      expect(
+          find.text("Width is optional and doesn't change the production value."),
+          findsOneWidget);
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      final row = (await store.load(a.userId)).single.accomplishments.single;
+      expect(row.activityCode, '3022');
+      expect(row.unit, 'km');
+      expect(row.productionValue, 1.25);
+      expect(row.length, 1250);
+      expect(row.width, 4);
+      // 3022 has no depth.
+      expect(row.depth, isNull);
+      // The card shows the length as it was typed.
+      expect(find.text('L 1.25 km × W 4 m'), findsOneWidget);
+
+      // Opened again, the length is in km and the value still matches.
+      await tester.tap(find.text('3022 - Reshape Unpaved Roadway'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextFormField>(field('Length *')).controller!.text,
+          '1.25');
     });
 
     testWidgets('a draft reopens on the tab it was left on', (tester) async {

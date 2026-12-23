@@ -66,12 +66,13 @@ int isoWeek(DateTime date) {
 /// 24-hour time of day, e.g. 08:00.
 String formatTimeOfDay(int hour, int minute) => '${_two(hour)}:${_two(minute)}';
 
-/// A number without needless decimals: 3 -> "3", 2.50 -> "2.5".
-String formatNumber(double? value) {
+/// A number without needless decimals: 3 -> "3", 2.50 -> "2.5". At most
+/// [decimals] decimals (6 for a length in km keeps it to the millimetre).
+String formatNumber(double? value, {int decimals = 3}) {
   if (value == null) return '';
   if (value == value.roundToDouble()) return value.toInt().toString();
   return value
-      .toStringAsFixed(3)
+      .toStringAsFixed(decimals)
       .replaceFirst(RegExp(r'0+$'), '')
       .replaceFirst(RegExp(r'\.$'), '');
 }

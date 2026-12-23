@@ -130,15 +130,21 @@ class _AccomplishmentEditor extends StatefulWidget {
   State<_AccomplishmentEditor> createState() => _AccomplishmentEditorState();
 }
 
+/// The size fields as typed: the length in km where the activity measures it
+/// in km ([Formula.lengthInKm]), otherwise in metres. A row stores metres.
+String _lengthText(double? metres, bool inKm) => inKm
+    ? formatNumber(metres == null ? null : metres / 1000, decimals: 6)
+    : formatNumber(metres);
+
 class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
   final _form = GlobalKey<FormState>();
-  late CodedItem? _activity = itemByCode(
+  late ActivityItem? _activity = itemByCode(
       activityCodes, widget.row?.activityCode ?? widget.startActivity);
   late final _route = TextEditingController(text: widget.row?.routeNo);
   late final _from = TextEditingController(text: widget.row?.chainageFrom);
   late final _to = TextEditingController(text: widget.row?.chainageTo);
-  late final _length =
-      TextEditingController(text: formatNumber(widget.row?.length));
+  late final _length = TextEditingController(
+      text: _lengthText(widget.row?.length, _formula.lengthInKm));
   late final _width =
       TextEditingController(text: formatNumber(widget.row?.width));
   late final _depth =
@@ -149,22 +155,46 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
   late String _siteRef = widget.row?.siteRef ?? '';
   late String _arrive = widget.row?.arrive ?? '';
   late String _depart = widget.row?.depart ?? '';
-  late String _unit = _startUnit();
 
-  // The production value follows the size until the worker types their own.
-  late bool _valueTyped = widget.row?.productionValue != null &&
-      formatNumber(_autoValue()) != _value.text;
+  /// Typed in until an activity is chosen.
+  Formula get _formula => _activity?.formula ?? Formula.typed;
 
-  /// A saved row keeps its unit; a new row takes its activity's.
-  String _startUnit() {
-    final unit = widget.row?.unit ?? _activity?.unit ?? 'm2';
-    return units.contains(unit) ? unit : 'm2';
+  /// The size fields this activity uses; none until one is chosen.
+  List<Dimension> get _dimensions => _activity?.dimensions ?? const [];
+
+  /// The unit goes with the activity and can't be changed.
+  String get _unit => _activity?.unit ?? widget.row?.unit ?? '';
+
+  /// The length field in metres, to the millimetre.
+  double? get _lengthMetres {
+    final length = _parse(_length.text);
+    if (length == null || !_formula.lengthInKm) return length;
+    return double.parse((length * 1000).toStringAsFixed(3));
   }
 
-  void _activityChanged(CodedItem? item) {
+  double? _computed() => _formula.compute(
+        length: _parse(_length.text),
+        width: _parse(_width.text),
+        depth: _parse(_depth.text),
+      );
+
+  @override
+  void initState() {
+    super.initState();
+    // A worked-out value always matches the size, also on a row saved
+    // before the value was locked.
+    _sizeChanged();
+  }
+
+  void _activityChanged(ActivityItem? item) {
+    final wasLocked = _formula.locked;
+    final metres = _lengthMetres;
     setState(() {
       _activity = item;
-      if (item != null && units.contains(item.unit)) _unit = item.unit;
+      // Same length, shown in the new activity's unit (m or km).
+      if (metres != null) _length.text = _lengthText(metres, _formula.lengthInKm);
+      // A value worked out for another unit means nothing here.
+      if (wasLocked && !_formula.locked) _value.clear();
     });
     _sizeChanged();
   }
@@ -178,33 +208,10 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
     super.dispose();
   }
 
-  /// From the size, which is in metres: length × width for m2, × depth for
-  /// m3, length for m; length in km for km, and length (km) × width (m) for
-  /// 1000sqm. Null for other units (nos, mhrs: typed in) or when a needed
-  /// size is missing.
-  double? _autoValue() {
-    final l = _parse(_length.text);
-    final w = _parse(_width.text);
-    final d = _parse(_depth.text);
-    double? round(double? v) =>
-        v == null ? null : double.parse(v.toStringAsFixed(3));
-    return switch (_unit) {
-      'm' => round(l),
-      'km' => l == null ? null : round(l / 1000),
-      'm2' => l == null || w == null ? null : round(l * w),
-      '1000sqm' => l == null || w == null ? null : round(l * w / 1000),
-      'm3' || 'Cu M' =>
-        l == null || w == null || d == null ? null : round(l * w * d),
-      _ => null,
-    };
-  }
-
-  /// Until the worker types a production value, it follows the size and the
-  /// unit, and is cleared when they no longer give one.
+  /// A locked production value follows the size: worked out when the sizes
+  /// it needs are there, empty when they aren't.
   void _sizeChanged() {
-    if (_valueTyped) return;
-    final auto = _autoValue();
-    _value.text = auto == null ? '' : formatNumber(auto);
+    if (_formula.locked) _value.text = formatNumber(_computed());
   }
 
   Future<void> _pickTime(bool arrive) async {
@@ -248,10 +255,16 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
         siteRef: _siteRef,
         arrive: _arrive,
         depart: _depart,
-        length: _parse(_length.text),
-        width: _parse(_width.text),
-        depth: _parse(_depth.text),
-        productionValue: _parse(_value.text),
+        // Sizes this activity doesn't use are not kept.
+        length: _dimensions.contains(Dimension.length) ? _lengthMetres : null,
+        width: _dimensions.contains(Dimension.width)
+            ? _parse(_width.text)
+            : null,
+        depth: _dimensions.contains(Dimension.depth)
+            ? _parse(_depth.text)
+            : null,
+        productionValue:
+            _formula.locked ? _computed() : _parse(_value.text),
         unit: _unit,
         remarks: _remarks.text.trim(),
       )),
@@ -259,7 +272,10 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
   }
 
   Widget _number(TextEditingController controller, String label,
-      {String? suffix, bool required = false, ValueChanged<String>? onChanged}) {
+      {String? suffix,
+      bool required = false,
+      FormFieldValidator<String>? validator,
+      ValueChanged<String>? onChanged}) {
     return TextFormField(
       controller: controller,
       decoration: InputDecoration(
@@ -269,10 +285,53 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
       ),
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       inputFormatters: [_decimal],
-      validator: (v) => _checkNumber(v, required: required),
+      validator: validator ?? (v) => _checkNumber(v, required: required),
       onChanged: onChanged,
     );
   }
+
+  /// One size field: required when the value is worked out from it. 3015
+  /// needs the length or the width, so the length field asks for one of them.
+  Widget _sizeField(Dimension dimension) {
+    final (controller, label) = switch (dimension) {
+      Dimension.length => (_length, 'Length'),
+      Dimension.width => (_width, 'Width'),
+      Dimension.depth => (_depth, 'Depth'),
+    };
+    final eitherOne = _formula == Formula.lengthOrWidthM;
+    final required = _formula.inputs.contains(dimension) && !eitherOne;
+    return _number(
+      controller,
+      label,
+      suffix: dimension == Dimension.length && _formula.lengthInKm ? 'km' : 'm',
+      required: required,
+      validator: eitherOne && dimension == Dimension.length
+          ? (v) => _length.text.trim().isEmpty && _width.text.trim().isEmpty
+              ? 'Length or width'
+              : _checkNumber(v)
+          : null,
+      onChanged: (_) => _sizeChanged(),
+    );
+  }
+
+  /// Under the size fields: what is optional and why.
+  String? _sizeNote() {
+    final extras = [
+      for (final d in _dimensions)
+        if (!_formula.inputs.contains(d)) d.name,
+    ];
+    final notes = [
+      if (_formula == Formula.lengthOrWidthM) 'Fill in the length or the width.',
+      if (extras.isNotEmpty)
+        '${_capitalised(extras.join(' and '))} '
+            '${extras.length == 1 ? 'is' : 'are'} optional and '
+            "doesn't change the production value.",
+    ];
+    return notes.isEmpty ? null : notes.join(' ');
+  }
+
+  static String _capitalised(String text) =>
+      text.isEmpty ? text : text[0].toUpperCase() + text.substring(1);
 
   Widget _timeButton(String label, String value, bool arrive) {
     return Expanded(
@@ -294,7 +353,7 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
           ? null
           : () => Navigator.pop(context, const RowEdit<AccomplishmentRow>.deleted()),
       children: [
-        DropdownButtonFormField<CodedItem>(
+        DropdownButtonFormField<ActivityItem>(
           initialValue: _activity,
           isExpanded: true,
           decoration: InputDecoration(
@@ -376,71 +435,79 @@ class _AccomplishmentEditorState extends State<_AccomplishmentEditor> {
             _timeButton('Depart', _depart, false),
           ],
         ),
-        _gap,
-        Row(
-          children: [
-            Expanded(
-                child: _number(_length, 'Length',
-                    suffix: 'm', onChanged: (_) => _sizeChanged())),
-            _gap,
-            Expanded(
-                child: _number(_width, 'Width',
-                    suffix: 'm', onChanged: (_) => _sizeChanged())),
-            _gap,
-            Expanded(
-                child: _number(_depth, 'Depth',
-                    suffix: 'm', onChanged: (_) => _sizeChanged())),
-          ],
-        ),
+        // Only the sizes this activity uses: none for a counted or typed one.
+        if (_dimensions.isNotEmpty) ...[
+          _gap,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final (i, dimension) in _dimensions.indexed) ...[
+                if (i > 0) _gap,
+                Expanded(child: _sizeField(dimension)),
+              ],
+            ],
+          ),
+          if (_sizeNote() case final note?)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(note, style: Theme.of(context).textTheme.bodySmall),
+            ),
+        ],
         _gap,
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
               flex: 3,
-              child: _number(
-                _value,
-                'Production value',
-                required: true,
-                onChanged: (text) =>
-                    setState(() => _valueTyped = text.trim().isNotEmpty),
-              ),
+              // Locked when worked out from the size: it can't be typed over.
+              child: _formula.locked
+                  ? TextFormField(
+                      key: const ValueKey('productionValue'),
+                      controller: _value,
+                      readOnly: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Production value',
+                        border: OutlineInputBorder(),
+                        filled: true,
+                        suffixIcon: Icon(Icons.lock_outline),
+                        hintText: 'From the size',
+                      ),
+                    )
+                  : KeyedSubtree(
+                      key: const ValueKey('productionValue'),
+                      child: _number(_value, 'Production value',
+                          required: true),
+                    ),
             ),
             _gap,
             Expanded(
               flex: 2,
-              child: DropdownButtonFormField<String>(
-                initialValue: _unit,
-                isExpanded: true,
+              child: InputDecorator(
+                key: const ValueKey('unit'),
                 decoration: const InputDecoration(
                   labelText: 'Unit',
                   border: OutlineInputBorder(),
                 ),
-                items: [
-                  for (final u in units)
-                    DropdownMenuItem(
-                      value: u,
-                      child: Text(u.isEmpty ? 'None' : u,
-                          overflow: TextOverflow.ellipsis),
-                    ),
-                ],
-                onChanged: (u) {
-                  if (u == null) return;
-                  setState(() => _unit = u);
-                  _sizeChanged();
-                },
+                child: Text(
+                  _activity == null ? '-' : (_unit.isEmpty ? 'None' : _unit),
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ),
           ],
         ),
-        if (!_valueTyped)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text(
-              'Worked out from the size. Type a value to change it.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+        Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text(
+            switch (_activity) {
+              null => 'Choose the activity first.',
+              final a when a.formula.locked =>
+                'Worked out from ${a.formula.text}.',
+              _ => 'Type in the value.',
+            },
+            style: Theme.of(context).textTheme.bodySmall,
           ),
+        ),
         _gap,
         TextFormField(
           controller: _remarks,

@@ -226,10 +226,19 @@ class _AccomplishmentDetails extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // Stored in metres; the length is shown in km where the activity
+    // measures it in km, as it was typed.
+    final inKm = itemByCode(activityCodes, row.activityCode)
+            ?.formula
+            .lengthInKm ??
+        false;
     final size = [
-      if (row.length != null) 'L ${formatNumber(row.length)}',
-      if (row.width != null) 'W ${formatNumber(row.width)}',
-      if (row.depth != null) 'D ${formatNumber(row.depth)}',
+      if (row.length case final length?)
+        inKm
+            ? 'L ${formatNumber(length / 1000, decimals: 6)} km'
+            : 'L ${formatNumber(length)} m',
+      if (row.width != null) 'W ${formatNumber(row.width)} m',
+      if (row.depth != null) 'D ${formatNumber(row.depth)} m',
     ];
     final when = [
       if (row.arrive.isNotEmpty) row.arrive,
@@ -242,7 +251,7 @@ class _AccomplishmentDetails extends StatelessWidget {
         if (row.siteRef.isNotEmpty) 'Site ref ${row.siteRef}',
         if (when.isNotEmpty) when,
       ].join(' · '),
-      if (size.isNotEmpty) '${size.join(' × ')} m',
+      if (size.isNotEmpty) size.join(' × '),
       if (row.remarks.isNotEmpty) row.remarks,
     ].where((line) => line.isNotEmpty);
 
