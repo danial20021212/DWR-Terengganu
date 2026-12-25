@@ -118,17 +118,19 @@ class _ProfilePageState extends State<ProfilePage> {
     await _load();
     if (!mounted) return;
     final waiting = _counts?.waiting ?? 0;
+    final kept = waiting == 0
+        ? 'Your drafts stay on this phone and come back when you sign in '
+            'again.'
+        : '${waiting == 1 ? '1 report is' : '$waiting reports are'} still '
+            'waiting to upload. They stay on this phone with your drafts and '
+            'are sent after you sign in again.';
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Log out?'),
-        content: Text(waiting == 0
-            ? 'Your drafts stay on this phone and come back when you sign '
-                'in again. Signing in needs an internet connection.'
-            : '${waiting == 1 ? '1 report is' : '$waiting reports are'} '
-                'still waiting to upload. They stay on this phone with your '
-                'drafts and are sent after you sign in again. Signing in '
-                'needs an internet connection.'),
+        content: Text('$kept The reports saved for the Package tab are '
+            'deleted from this phone. Signing in needs an internet '
+            'connection.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),

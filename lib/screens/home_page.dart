@@ -5,6 +5,7 @@ import '../services/activity_api.dart';
 import '../services/activity_store.dart';
 import '../services/activity_uploader.dart';
 import '../services/location_service.dart';
+import '../services/package_cache.dart';
 import '../services/photo_store.dart';
 import '../services/report_photo_cache.dart';
 import 'activities_page.dart';
@@ -27,6 +28,7 @@ class HomePage extends StatefulWidget {
     required this.token,
     required this.onUnauthorized,
     required this.photoCache,
+    required this.packageCache,
     required this.sessionExpired,
     required this.onRefreshAccount,
     required this.onChangePassword,
@@ -42,6 +44,9 @@ class HomePage extends StatefulWidget {
   final String? Function() token;
   final Future<void> Function(String token) onUnauthorized;
   final ReportPhotoCache photoCache;
+
+  /// The Package tab's lists and reports saved on the phone.
+  final PackageCache packageCache;
 
   /// The server refused the saved token (see AuthService.sessionExpired).
   final bool sessionExpired;
@@ -89,6 +94,7 @@ class _HomePageState extends State<HomePage> {
               onUnauthorized: widget.onUnauthorized,
               photos: widget.photos,
               photoCache: widget.photoCache,
+              cache: widget.packageCache,
               visible: _index == _package,
             )
           else

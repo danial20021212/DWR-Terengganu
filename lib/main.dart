@@ -9,6 +9,7 @@ import 'services/activity_uploader.dart';
 import 'services/auth_api.dart';
 import 'services/auth_service.dart';
 import 'services/location_service.dart';
+import 'services/package_cache.dart';
 import 'services/photo_store.dart';
 import 'services/report_photo_cache.dart';
 import 'services/session_store.dart';
@@ -45,6 +46,7 @@ Future<void> main() async {
     uploader: uploader,
     photos: photos,
     photoCache: ReportPhotoCache(),
+    packageCache: PackageCache(),
     locationService: LocationService(),
   ));
 }
@@ -58,6 +60,7 @@ class SiteReportApp extends StatefulWidget {
     required this.uploader,
     required this.photos,
     required this.photoCache,
+    required this.packageCache,
     required this.locationService,
   });
 
@@ -67,6 +70,7 @@ class SiteReportApp extends StatefulWidget {
   final ActivityUploader uploader;
   final PhotoStore photos;
   final ReportPhotoCache photoCache;
+  final PackageCache packageCache;
   final LocationService locationService;
 
   @override
@@ -95,6 +99,18 @@ class _SiteReportAppState extends State<SiteReportApp>
     if (state == AppLifecycleState.resumed) widget.auth.checkSession();
   }
 
+  /// Other people's reports are not kept on the phone after logging out.
+  /// The user's own drafts and reports are.
+  Future<void> _logout(int userId) async {
+    try {
+      await widget.packageCache.clear(userId);
+      await widget.photoCache.clear();
+    } catch (e) {
+      debugPrint('Could not delete the saved Package reports: $e');
+    }
+    await widget.auth.signOut();
+  }
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -120,11 +136,12 @@ class _SiteReportAppState extends State<SiteReportApp>
             photos: widget.photos,
             locationService: widget.locationService,
             uploader: widget.uploader,
-            onLogout: auth.signOut,
+            onLogout: () => _logout(user.id),
             api: widget.activityApi,
             token: () => auth.sessionExpired ? null : auth.token,
             onUnauthorized: auth.markSessionExpired,
             photoCache: widget.photoCache,
+            packageCache: widget.packageCache,
             sessionExpired: auth.sessionExpired,
             onRefreshAccount: auth.refreshUser,
             onChangePassword: auth.changePassword,

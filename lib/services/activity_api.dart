@@ -69,6 +69,7 @@ class ReportSummary {
     required this.labourCount,
     this.status,
     this.submittedAt,
+    this.json = const {},
   });
 
   /// The server id, which is also the SN.
@@ -89,6 +90,10 @@ class ReportSummary {
   /// e.g. "1/3 pending". Null if the server sent none.
   final String? status;
   final DateTime? submittedAt;
+
+  /// As the server sent it, to save on the phone and read back with
+  /// [ReportSummary.fromJson].
+  final Map<String, dynamic> json;
 
   /// How many steps of [approvalLine] have approved.
   int get approvalsDone {
@@ -142,6 +147,7 @@ class ReportSummary {
       labourCount: count('labour'),
       status: json['status'] is String ? json['status'] as String : null,
       submittedAt: DateTime.tryParse(json['submittedAt'] as String? ?? ''),
+      json: json,
     );
   }
 }

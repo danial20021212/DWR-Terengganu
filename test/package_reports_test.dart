@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,6 +10,7 @@ import 'package:dwr_terengganu/services/activity_api.dart';
 import 'package:dwr_terengganu/services/activity_store.dart';
 import 'package:dwr_terengganu/services/activity_uploader.dart';
 import 'package:dwr_terengganu/services/location_service.dart';
+import 'package:dwr_terengganu/services/package_cache.dart';
 import 'package:dwr_terengganu/services/photo_store.dart';
 import 'package:dwr_terengganu/services/report_photo_cache.dart';
 import 'package:dwr_terengganu/utils/format.dart';
@@ -133,7 +135,8 @@ MockClientHandler fakeServer(
 late Directory folder;
 late PhotoStore photos;
 
-Widget app(AppUser user, MockClientHandler server) => MaterialApp(
+Widget app(AppUser user, MockClientHandler server, {PackageCache? cache}) =>
+    MaterialApp(
       home: PackageReportsPage(
         user: user,
         api: ActivityApi(config: testServer, client: MockClient(server)),
@@ -141,9 +144,18 @@ Widget app(AppUser user, MockClientHandler server) => MaterialApp(
         onUnauthorized: (_) async {},
         photos: photos,
         photoCache: ReportPhotoCache(folder: folder),
+        cache: cache ?? PackageCache(storage: MemoryCacheStorage()),
         visible: true,
       ),
     );
+
+/// [fakeServer], unreachable while [online] says no.
+MockClientHandler switchable(
+        List<Map<String, dynamic>> reports, bool Function() online) =>
+    (request) async {
+      if (!online()) throw http.ClientException('no signal');
+      return fakeServer(reports)(request);
+    };
 
 void phoneScreen(WidgetTester tester) {
   tester.view.physicalSize = const Size(1080, 2400);
@@ -361,10 +373,19 @@ void main() {
 
       await tester.tap(find.text('Mukah · ALI CREW'));
       await tester.pumpAndSettle();
-      // Saving the photo is real file work, outside the test's fake time.
+      // The Image tab's badge counts the photo once it is shown. (The tab
+      // itself has the map, which needs plugins the tests don't have.)
+      final imageTab = find.ancestor(
+          of: find.text('Image'), matching: find.byType(Tab));
+      final badge = find.descendant(of: imageTab, matching: find.text('1'));
+      // Saving the photo is real file work, outside the test's fake time:
+      // it gets real time until the photo shows (a few seconds at most when
+      // the other test files run alongside).
       final cache = ReportPhotoCache(folder: folder);
       File? kept;
-      for (var i = 0; i < 40 && kept == null; i++) {
+      for (var i = 0;
+          i < 200 && (kept == null || badge.evaluate().isEmpty);
+          i++) {
         kept = await tester.runAsync<File?>(() async {
           await Future<void>.delayed(const Duration(milliseconds: 25));
           return cache.find(120, 31, 'image/jpeg', 3);
@@ -375,13 +396,7 @@ void main() {
 
       expect(downloads, 1);
       expect(kept, isNotNull);
-      // The Image tab's badge counts the photo once it is shown. (The tab
-      // itself has the map, which needs plugins the tests don't have.)
-      final imageTab = find.ancestor(
-          of: find.text('Image'), matching: find.byType(Tab));
-      expect(
-          find.descendant(of: imageTab, matching: find.text('1')),
-          findsOneWidget);
+      expect(badge, findsOneWidget);
     });
 
     testWidgets('the bottom bar switches between My reports and Package',
@@ -413,6 +428,7 @@ void main() {
           token: () => 'good-token',
           onUnauthorized: (_) async {},
           photoCache: ReportPhotoCache(folder: folder),
+          packageCache: PackageCache(storage: MemoryCacheStorage()),
           sessionExpired: false,
           onRefreshAccount: () async {},
           onChangePassword: (_, _) async {},
@@ -543,6 +559,223 @@ void main() {
       expect(find.text('Could not load the reports'), findsOneWidget);
       expect(find.textContaining('Connect to the internet'), findsOneWidget);
       expect(find.text('Try again'), findsOneWidget);
+    });
+  });
+
+  group('Offline', () {
+    /// Loads the list once online, then "closes the app": the next
+    /// [app] starts with only what was saved.
+    Future<void> loadOnceThenClose(WidgetTester tester,
+        MockClientHandler server, PackageCache cache) async {
+      await tester.pumpWidget(app(fikri, server, cache: cache));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
+    }
+
+    testWidgets('the list saved last time shows without internet',
+        (tester) async {
+      phoneScreen(tester);
+      final cache = PackageCache(storage: MemoryCacheStorage());
+      var online = true;
+      final server = switchable([
+        listed(sn: 120, date: day(0), crew: 'BAKAR CREW'),
+        listed(sn: 101, date: day(1)),
+      ], () => online);
+      await loadOnceThenClose(tester, server, cache);
+
+      online = false;
+      await tester.pumpWidget(app(fikri, server, cache: cache));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Mukah · BAKAR CREW'), findsOneWidget);
+      expect(find.text('Mukah · ALI CREW'), findsOneWidget);
+      expect(find.text('2 reports'), findsOneWidget);
+      expect(find.textContaining('Saved today'), findsOneWidget);
+      expect(find.text('Offline'), findsOneWidget);
+      expect(find.textContaining('Showing the list saved today'),
+          findsOneWidget);
+      expect(find.text('Could not load the reports'), findsNothing);
+    });
+
+    testWidgets('online, the saved list shows until the new one comes',
+        (tester) async {
+      phoneScreen(tester);
+      final cache = PackageCache(storage: MemoryCacheStorage());
+      await loadOnceThenClose(
+          tester, fakeServer([listed(sn: 101, date: day(1), crew: 'OLD CREW')]),
+          cache);
+
+      final answer = Completer<void>();
+      final server = fakeServer([
+        listed(sn: 120, date: day(0), crew: 'NEW CREW'),
+        listed(sn: 101, date: day(1), crew: 'OLD CREW'),
+      ]);
+      await tester.pumpWidget(app(fikri, (request) async {
+        await answer.future;
+        return server(request);
+      }, cache: cache));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Mukah · OLD CREW'), findsOneWidget);
+      expect(find.text('Mukah · NEW CREW'), findsNothing);
+      expect(find.textContaining('updating'), findsOneWidget);
+
+      answer.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Mukah · NEW CREW'), findsOneWidget);
+      expect(find.textContaining('Updated today'), findsOneWidget);
+    });
+
+    testWidgets('offline, it asks the server again every 30 seconds',
+        (tester) async {
+      phoneScreen(tester);
+      final cache = PackageCache(storage: MemoryCacheStorage());
+      var online = true;
+      final reports = [listed(sn: 101, date: day(1))];
+      final server = switchable(reports, () => online);
+      await loadOnceThenClose(tester, server, cache);
+
+      online = false;
+      await tester.pumpWidget(app(fikri, server, cache: cache));
+      await tester.pumpAndSettle();
+      expect(find.text('Offline'), findsOneWidget);
+
+      // Signal is back, and someone submitted a report meanwhile.
+      online = true;
+      reports.insert(0, listed(sn: 120, date: day(0), crew: 'NEW CREW'));
+      await tester.pump(const Duration(seconds: 31));
+      await tester.pumpAndSettle();
+      expect(find.text('Offline'), findsNothing);
+      expect(find.text('Mukah · NEW CREW'), findsOneWidget);
+      expect(find.textContaining('Updated today'), findsOneWidget);
+    });
+
+    testWidgets('offline, search looks through the saved list',
+        (tester) async {
+      phoneScreen(tester);
+      final cache = PackageCache(storage: MemoryCacheStorage());
+      var online = true;
+      final server = switchable([
+        listed(sn: 120, date: day(0), crew: 'BAKAR CREW'),
+        listed(sn: 118, date: day(0)),
+      ], () => online);
+      await loadOnceThenClose(tester, server, cache);
+      online = false;
+      await tester.pumpWidget(app(fikri, server, cache: cache));
+      await tester.pumpAndSettle();
+
+      Future<void> search(String text) async {
+        await tester.enterText(find.byType(TextField), text);
+        await tester.pump(const Duration(milliseconds: 450));
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(find.byTooltip('Search'));
+      await tester.pumpAndSettle();
+      await search('bakar');
+      expect(find.text('Mukah · BAKAR CREW'), findsOneWidget);
+      expect(find.text('Mukah · ALI CREW'), findsNothing);
+      expect(find.textContaining('Searching only the list saved today'),
+          findsOneWidget);
+
+      await search('118'); // An SN.
+      expect(find.text('Mukah · ALI CREW'), findsOneWidget);
+      expect(find.text('Mukah · BAKAR CREW'), findsNothing);
+
+      await search('nobody');
+      expect(find.text('No reports found'), findsOneWidget);
+      expect(find.text('Offline'), findsOneWidget);
+    });
+
+    testWidgets('offline, a period never loaded says it is not saved',
+        (tester) async {
+      phoneScreen(tester);
+      final cache = PackageCache(storage: MemoryCacheStorage());
+      var online = true;
+      final server = switchable([listed(sn: 120, date: day(0))], () => online);
+      await loadOnceThenClose(tester, server, cache);
+      online = false;
+      await tester.pumpWidget(app(fikri, server, cache: cache));
+      await tester.pumpAndSettle();
+
+      Future<void> pick(String period) async {
+        await tester.tap(find.byTooltip('Period'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(period).last);
+        await tester.pumpAndSettle();
+      }
+
+      await pick('Last 90 days');
+      expect(find.textContaining("This list isn't saved on this phone yet"),
+          findsOneWidget);
+      expect(find.text('Mukah · ALI CREW'), findsNothing);
+
+      await pick('Last 30 days');
+      expect(find.text('Mukah · ALI CREW'), findsOneWidget);
+      expect(find.text('Offline'), findsOneWidget);
+    });
+
+    testWidgets('a list saved for other account details is not shown',
+        (tester) async {
+      phoneScreen(tester);
+      final cache = PackageCache(storage: MemoryCacheStorage());
+      await loadOnceThenClose(
+          tester, fakeServer([listed(sn: 120, date: day(0))]), cache);
+
+      // The same account and list, but now an admin: the server would
+      // send every package's reports.
+      await tester.pumpWidget(app(
+        const AppUser(
+          id: 7, email: 'fikri@srams.my', name: 'fikri', package: 3,
+          userLevel: 'Admin',
+        ),
+        (_) async => throw http.ClientException('no signal'),
+        cache: cache,
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Mukah · ALI CREW'), findsNothing);
+      expect(find.text('Could not load the reports'), findsOneWidget);
+    });
+
+    testWidgets('a report opened online opens again offline', (tester) async {
+      phoneScreen(tester);
+      var online = true;
+      await tester.pumpWidget(app(
+        fikri,
+        switchable([listed(sn: 120, date: day(0))], () => online),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Mukah · ALI CREW'));
+      await tester.pumpAndSettle();
+      expect(find.text('SN 120 · View only'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      online = false;
+      await tester.tap(find.text('Mukah · ALI CREW'));
+      await tester.pumpAndSettle();
+      expect(find.text('SN 120 · View only · Saved copy'), findsOneWidget);
+      expect(find.textContaining('Offline: showing the report as it was'),
+          findsOneWidget);
+      expect(find.textContaining('3018 - Shallow Patching'), findsWidgets);
+    });
+
+    testWidgets('a report never opened says to connect first',
+        (tester) async {
+      phoneScreen(tester);
+      var online = true;
+      await tester.pumpWidget(app(
+        fikri,
+        switchable([listed(sn: 120, date: day(0))], () => online),
+      ));
+      await tester.pumpAndSettle();
+
+      online = false;
+      await tester.tap(find.text('Mukah · ALI CREW'));
+      await tester.pumpAndSettle();
+      expect(find.text('Could not open this report'), findsOneWidget);
+      expect(find.textContaining("This report isn't saved on this phone yet"),
+          findsOneWidget);
     });
   });
 }

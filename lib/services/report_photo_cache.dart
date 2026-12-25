@@ -34,6 +34,12 @@ class ReportPhotoCache {
     return kept;
   }
 
+  /// Deletes every kept photo (on Log out).
+  Future<void> clear() async {
+    final dir = await _dir();
+    if (dir.existsSync()) await dir.delete(recursive: true);
+  }
+
   /// Keeps a downloaded photo and returns its file.
   Future<File> save(
       int reportId, int photoId, String contentType, List<int> bytes) async {

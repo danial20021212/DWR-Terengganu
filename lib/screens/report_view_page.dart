@@ -1,11 +1,14 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 
 import '../models/activity.dart';
 import '../services/activity_api.dart';
+import '../services/package_cache.dart';
 import '../services/photo_store.dart';
 import '../services/report_photo_cache.dart';
+import '../utils/format.dart';
 import '../widgets/activity_tabs.dart';
 import 'activity_page.dart';
 
@@ -17,6 +20,9 @@ const sessionExpiredForReports =
 /// A report opened from the Package tab: read from the server and shown
 /// read only, like a submitted activity. It may be anyone's in the user's
 /// package. The report shows straight away; its photos download after it.
+///
+/// Each report opened is saved on the phone with its photos, so it opens
+/// again offline, as it was then.
 class ReportViewPage extends StatefulWidget {
   const ReportViewPage({
     super.key,
@@ -27,6 +33,7 @@ class ReportViewPage extends StatefulWidget {
     required this.onUnauthorized,
     required this.photos,
     required this.photoCache,
+    required this.cache,
   });
 
   final ReportSummary summary;
@@ -42,6 +49,7 @@ class ReportViewPage extends StatefulWidget {
   final Future<void> Function(String token) onUnauthorized;
   final PhotoStore photos;
   final ReportPhotoCache photoCache;
+  final PackageCache cache;
 
   @override
   State<ReportViewPage> createState() => _ReportViewPageState();
@@ -100,6 +108,11 @@ class _ReportViewPageState extends State<ReportViewPage>
   bool _loading = true;
   String? _error;
 
+  /// Set when the server could not be asked and the copy saved on the
+  /// phone is shown: when it was saved, and why the server wasn't asked.
+  DateTime? _savedAt;
+  String? _savedBecause;
+
   List<_ServerPhoto> _serverPhotos = const [];
   final _files = <String, File>{};
   bool _downloading = false;
@@ -126,40 +139,72 @@ class _ReportViewPageState extends State<ReportViewPage>
       _loading = true;
       _error = null;
     });
+    Map<String, dynamic>? report;
+    DateTime? savedAt;
+    String? problem;
     final token = widget.token();
     if (token == null) {
+      problem = sessionExpiredForReports;
+    } else {
+      try {
+        report = await widget.api.getReport(token, _summary.id);
+      } on ApiException catch (e) {
+        if (e.kind == ApiErrorKind.unauthorized) {
+          await widget.onUnauthorized(token);
+        }
+        if (!mounted) return;
+        if (e.kind == ApiErrorKind.rejected) {
+          // E.g. no longer one the user may see: the saved copy isn't shown.
+          setState(() {
+            _loading = false;
+            _error = e.message;
+          });
+          return;
+        }
+        problem = e.kind == ApiErrorKind.unauthorized
+            ? sessionExpiredForReports
+            : e.message;
+      }
+    }
+    if (report == null) {
+      final saved = await widget.cache.loadReport(widget.userId, _summary.id);
+      report = saved?.report;
+      savedAt = saved?.savedAt;
+    }
+    if (!mounted) return;
+    if (report == null) {
       setState(() {
         _loading = false;
-        _error = sessionExpiredForReports;
+        _error = problem == sessionExpiredForReports
+            ? problem
+            : "$problem\n\nThis report isn't saved on this phone yet. "
+                'Connect to the internet to see it the first time.';
       });
       return;
     }
+
     try {
-      final report = await widget.api.getReport(token, _summary.id);
       final activity = activityFromServer(
         report,
         userId: _summary.submittedById ?? 0,
         beforePhotos: const [],
         afterPhotos: const [],
       );
-      if (!mounted) return;
+      if (savedAt == null) {
+        unawaited(widget.cache
+            .saveReport(widget.userId, _summary.id, report, DateTime.now())
+            .catchError(
+                (Object e) => debugPrint('Could not save the report: $e')));
+      }
       setState(() {
-        _serverPhotos = _ServerPhoto.listOf(report);
+        _serverPhotos = _ServerPhoto.listOf(report!);
         _activity = activity;
         _loading = false;
+        _savedAt = savedAt;
+        _savedBecause = savedAt == null ? null : problem;
       });
       _downloadPhotos();
-    } on ApiException catch (e) {
-      if (e.kind == ApiErrorKind.unauthorized) await widget.onUnauthorized(token);
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = e.kind == ApiErrorKind.unauthorized
-            ? sessionExpiredForReports
-            : e.message;
-      });
     } on FormatException catch (e) {
-      if (!mounted) return;
       setState(() {
         _loading = false;
         _error = 'This report could not be read. ${e.message}';
@@ -167,47 +212,64 @@ class _ReportViewPageState extends State<ReportViewPage>
     }
   }
 
-  /// Gets the photos not shown yet, one by one, and shows each as it comes.
+  /// Shows the photos already on this phone, then gets the others from the
+  /// server one by one, showing each as it comes.
   Future<void> _downloadPhotos() async {
     if (_downloading || _missingPhotos == 0) return;
-    final token = widget.token();
-    if (token == null) {
-      setState(() => _photoProblem = sessionExpiredForReports);
-      return;
-    }
     setState(() {
       _downloading = true;
       _photoProblem = null;
     });
     for (final photo in _serverPhotos) {
-      if (!mounted) return;
       if (_files.containsKey(photo.name)) continue;
+      final File? file;
       try {
-        final file = await _photoFile(token, photo);
-        if (!mounted) return;
-        setState(() {
-          _files[photo.name] = file;
-          _activity = _withShownPhotos(_activity!);
-        });
-      } on ApiException catch (e) {
-        if (e.kind == ApiErrorKind.unauthorized) {
-          await widget.onUnauthorized(token);
-          _photoProblem = sessionExpiredForReports;
-          break;
-        }
-        _photoProblem = e.message;
-        // Without internet the next ones would fail the same way.
-        if (e.kind == ApiErrorKind.network) break;
+        file = await _localPhoto(photo);
       } on FileSystemException {
-        _photoProblem = 'A photo could not be saved on this phone.';
+        continue;
+      }
+      if (!mounted) return;
+      if (file != null) _show(photo, file);
+    }
+
+    final token = widget.token();
+    if (_missingPhotos > 0 && token == null) {
+      _photoProblem = sessionExpiredForReports;
+    } else if (_missingPhotos > 0) {
+      for (final photo in _serverPhotos) {
+        if (!mounted) return;
+        if (_files.containsKey(photo.name)) continue;
+        try {
+          final bytes = await widget.api.downloadPhoto(token!, photo.url);
+          final file = await widget.photoCache
+              .save(_summary.id, photo.id, photo.contentType, bytes);
+          if (!mounted) return;
+          _show(photo, file);
+        } on ApiException catch (e) {
+          if (e.kind == ApiErrorKind.unauthorized) {
+            await widget.onUnauthorized(token!);
+            _photoProblem = sessionExpiredForReports;
+            break;
+          }
+          _photoProblem = e.message;
+          // Without internet the next ones would fail the same way.
+          if (e.kind == ApiErrorKind.network) break;
+        } on FileSystemException {
+          _photoProblem = 'A photo could not be saved on this phone.';
+        }
       }
     }
     if (mounted) setState(() => _downloading = false);
   }
 
-  /// The photo's file: still on this phone when it is the user's own
-  /// report, kept from an earlier visit, or downloaded now.
-  Future<File> _photoFile(String token, _ServerPhoto photo) async {
+  void _show(_ServerPhoto photo, File file) => setState(() {
+        _files[photo.name] = file;
+        _activity = _withShownPhotos(_activity!);
+      });
+
+  /// The photo's file when it is on this phone: the user's own photo when
+  /// it is their report, or one kept from an earlier visit. Null otherwise.
+  Future<File?> _localPhoto(_ServerPhoto photo) async {
     final own = photo.fileName;
     if (_summary.submittedById == widget.userId &&
         own != null &&
@@ -217,12 +279,8 @@ class _ReportViewPageState extends State<ReportViewPage>
         return file;
       }
     }
-    final cache = widget.photoCache;
-    final kept = await cache.find(
-        _summary.id, photo.id, photo.contentType, photo.sizeBytes);
-    if (kept != null) return kept;
-    final bytes = await widget.api.downloadPhoto(token, photo.url);
-    return cache.save(_summary.id, photo.id, photo.contentType, bytes);
+    return widget.photoCache
+        .find(_summary.id, photo.id, photo.contentType, photo.sizeBytes);
   }
 
   Activity _withShownPhotos(Activity activity) {
@@ -293,7 +351,9 @@ class _ReportViewPageState extends State<ReportViewPage>
           children: [
             const Text('Daily Work Report'),
             Text(
-              'SN ${_summary.id} · View only',
+              _savedAt == null
+                  ? 'SN ${_summary.id} · View only'
+                  : 'SN ${_summary.id} · View only · Saved copy',
               style: theme.textTheme.bodySmall,
             ),
           ],
@@ -307,14 +367,20 @@ class _ReportViewPageState extends State<ReportViewPage>
                   child: SafeArea(
                     top: false,
                     bottom: false,
-                    child: ActivityDetailsCard(
-                      activity: activity,
-                      onEdit: null,
-                      submittedBy: _summary.submittedByName.isEmpty
-                          ? null
-                          : _summary.submittedById == widget.userId
-                              ? '${_summary.submittedByName} (you)'
-                              : _summary.submittedByName,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (_savedAt != null) _savedNotice(theme),
+                        ActivityDetailsCard(
+                          activity: activity,
+                          onEdit: null,
+                          submittedBy: _summary.submittedByName.isEmpty
+                              ? null
+                              : _summary.submittedById == widget.userId
+                                  ? '${_summary.submittedByName} (you)'
+                                  : _summary.submittedByName,
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -421,6 +487,21 @@ class _ReportViewPageState extends State<ReportViewPage>
       ActivitySection.approval => ApprovalTab(activity: a, onSubmit: () {}),
     };
   }
+
+  /// The server could not be asked: the copy saved on the phone is shown.
+  Widget _savedNotice(ThemeData theme) => Card(
+        margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+        color: theme.colorScheme.secondaryContainer,
+        child: ListTile(
+          leading: Icon(Icons.cloud_off,
+              color: theme.colorScheme.onSecondaryContainer),
+          title: Text('Saved ${formatShortTime(_savedAt!)}'),
+          subtitle: Text(_savedBecause == sessionExpiredForReports
+              ? _savedBecause!
+              : 'Offline: showing the report as it was then.'),
+          trailing: TextButton(onPressed: _load, child: const Text('Retry')),
+        ),
+      );
 
   /// While photos download, or when some could not be.
   Widget? _photoNotice() {

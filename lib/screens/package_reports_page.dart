@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../data/reference_data.dart';
 import '../models/app_user.dart';
 import '../services/activity_api.dart';
+import '../services/package_cache.dart';
 import '../services/photo_store.dart';
 import '../services/report_photo_cache.dart';
 import '../utils/format.dart';
@@ -34,6 +35,12 @@ enum _Period {
 /// their own and everyone else's, read only. Admin and JKR see every package
 /// and pick an RMU with chips, as does an account with a package but no RMU.
 /// Filters by period, and searches by crew name or SN.
+///
+/// Works offline: each list loaded is saved on the phone (per RMU and
+/// period, see [PackageCache]) and shows straight away the next time, while
+/// the server is asked for the current one. Offline, search looks through
+/// the saved list, and the server is asked again every 30 seconds while the
+/// tab is on screen.
 class PackageReportsPage extends StatefulWidget {
   const PackageReportsPage({
     super.key,
@@ -43,6 +50,7 @@ class PackageReportsPage extends StatefulWidget {
     required this.onUnauthorized,
     required this.photos,
     required this.photoCache,
+    required this.cache,
     required this.visible,
   });
 
@@ -56,6 +64,7 @@ class PackageReportsPage extends StatefulWidget {
   final Future<void> Function(String token) onUnauthorized;
   final PhotoStore photos;
   final ReportPhotoCache photoCache;
+  final PackageCache cache;
 
   /// This tab is the one on screen.
   final bool visible;
@@ -70,6 +79,9 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
   /// Coming back to the tab or the app after this long loads the list again.
   static const _staleAfter = Duration(minutes: 5);
 
+  /// Offline, the server is asked again this often while the tab shows.
+  static const _retryAfter = Duration(seconds: 30);
+
   RmuOption? _rmu; // Null: every RMU.
   _Period _period = _Period.month;
   String _search = '';
@@ -82,7 +94,24 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
   bool _loading = false;
   bool _loadingMore = false;
   String? _error;
+
+  /// The last try failed for lack of internet.
+  bool _offline = false;
+
+  /// When the server sent the list shown.
   DateTime? _updatedAt;
+
+  /// The list shown is the one saved on the phone: the server has not
+  /// answered since.
+  bool _fromSaved = false;
+
+  /// The view ([_viewKey]) and search the list shown is for.
+  String? _shownView;
+  String _shownSearch = '';
+
+  /// The lists saved on the phone, by view, once read. Null: none saved.
+  final _savedLists = <String, SavedList?>{};
+  Timer? _retry;
   int _request = 0; // Increased so an older answer is ignored.
 
   List<RmuOption> _serverRmus = [];
@@ -111,12 +140,23 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
   /// The RMU the list shows. Null: every RMU the user may see.
   RmuOption? get _shownRmu => _ownRmu ?? _rmu;
 
+  /// Which list the RMU and period picked give, to save it under.
+  String get _viewKey {
+    final rmu = _shownRmu;
+    return '${rmu?.package ?? 'all'}-${rmu?.rmuCode ?? 'all'}-${_period.name}';
+  }
+
+  /// A saved list is only shown while the account has the package, RMU
+  /// and level it was saved with.
+  String get _accountKey =>
+      '${_user.package}/${_user.rmuCode}/${_user.userLevel}';
+
   @override
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
     _lifecycle = AppLifecycleListener(onResume: () {
-      if (widget.visible && _stale) _refresh();
+      if (widget.visible && (_stale || _error != null)) _refresh();
     });
     _refresh();
   }
@@ -128,10 +168,16 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
         old.user.rmuCode != _user.rmuCode ||
         old.user.userLevel != _user.userLevel) {
       // The server sent the account's package or RMU (e.g. the first check
-      // after this update): start again with it.
+      // after this update): start again with it. The lists saved for the
+      // old ones are not wanted any more.
       _rmu = null;
+      _savedLists.clear();
+      _shownView = null;
+      unawaited(widget.cache.clearLists(_user.id));
       _refresh();
-    } else if (widget.visible && !old.visible && _stale) {
+    } else if (widget.visible &&
+        !old.visible &&
+        (_stale || _error != null)) {
       _refresh();
     }
   }
@@ -139,6 +185,7 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
   @override
   void dispose() {
     _lifecycle.dispose();
+    _retry?.cancel();
     _searchDelay?.cancel();
     _searchField.dispose();
     _scroll.dispose();
@@ -154,18 +201,41 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
     await Future.wait([_loadPage(), if (_ownRmu == null) _loadRmus()]);
   }
 
-  /// The first page, or with [more] the next one.
+  /// The first page, or with [more] the next one. The list saved on the
+  /// phone for the RMU and period picked shows while the first page loads,
+  /// and stays when it can't be loaded.
   Future<void> _loadPage({bool more = false}) async {
     if (_hasNoPackage) return;
-    if (more && (_loading || _loadingMore || _reports.length >= _total)) {
-      return;
-    }
-    final token = widget.token();
-    if (token == null) {
-      setState(() => _error = sessionExpiredForReports);
+    if (more &&
+        (_loading ||
+            _loadingMore ||
+            _fromSaved ||
+            _offline ||
+            _reports.length >= _total)) {
       return;
     }
     final request = more ? _request : ++_request;
+    final view = _viewKey;
+    final search = _search;
+    if (!more) {
+      _retry?.cancel();
+      await _savedFor(view);
+      if (!mounted || request != _request) return;
+      // The list shown is for another RMU or period.
+      if (_shownView != view) setState(_showSaved);
+    }
+    // A failed search shows the saved list, searched on the phone.
+    bool shownIsOther() => _shownView != view || _shownSearch != search;
+
+    final token = widget.token();
+    if (token == null) {
+      setState(() {
+        _error = sessionExpiredForReports;
+        _offline = false;
+        if (!more && shownIsOther()) _showSaved();
+      });
+      return;
+    }
     setState(() {
       if (more) {
         _loadingMore = true;
@@ -179,7 +249,7 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
         package: _shownRmu?.package,
         rmuCode: _shownRmu?.rmuCode,
         from: _period.from,
-        search: _search,
+        search: search,
         offset: more ? _reports.length : 0,
         limit: _pageSize,
       );
@@ -197,14 +267,26 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
         }
         _total = page.total;
         _updatedAt = DateTime.now();
+        _fromSaved = false;
+        _shownView = view;
+        _shownSearch = search;
         _error = null;
+        _offline = false;
       });
+      if (search.isEmpty) _save(view);
     } on ApiException catch (e) {
       if (e.kind == ApiErrorKind.unauthorized) await widget.onUnauthorized(token);
       if (!mounted || request != _request) return;
-      setState(() => _error = e.kind == ApiErrorKind.unauthorized
-          ? sessionExpiredForReports
-          : e.message);
+      setState(() {
+        _error = e.kind == ApiErrorKind.unauthorized
+            ? sessionExpiredForReports
+            : e.message;
+        _offline = e.kind == ApiErrorKind.network;
+        if (!more && shownIsOther()) _showSaved();
+      });
+      if (e.kind == ApiErrorKind.network || e.kind == ApiErrorKind.server) {
+        _scheduleRetry();
+      }
     } finally {
       if (mounted && request == _request) {
         setState(() {
@@ -213,6 +295,55 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
         });
       }
     }
+  }
+
+  /// The list saved on the phone for [view], read once.
+  Future<SavedList?> _savedFor(String view) async {
+    if (_savedLists.containsKey(view)) return _savedLists[view];
+    final saved = await widget.cache.loadList(_user.id, _accountKey, view);
+    // A list the server sent meanwhile is newer.
+    return _savedLists.putIfAbsent(view, () => saved);
+  }
+
+  /// Shows the list saved for the RMU and period picked, searched on the
+  /// phone. Empty when none is saved. Call in setState.
+  void _showSaved() {
+    final view = _viewKey;
+    final saved = _savedLists[view];
+    final all = saved?.reports ?? const <ReportSummary>[];
+    final search = _search;
+    _reports = search.isEmpty
+        ? all
+        : [for (final r in all) if (_matches(r, search)) r];
+    _total = search.isEmpty ? saved?.total ?? 0 : _reports.length;
+    _updatedAt = saved?.savedAt;
+    _fromSaved = saved != null;
+    _shownView = view;
+    _shownSearch = search;
+  }
+
+  /// As the server searches: the crew name contains [search], or the SN is
+  /// that number.
+  static bool _matches(ReportSummary report, String search) =>
+      report.crewName.toLowerCase().contains(search.toLowerCase()) ||
+      int.tryParse(search) == report.id;
+
+  /// Saves the list shown as the one for [view].
+  void _save(String view) {
+    final list =
+        SavedList(savedAt: _updatedAt!, total: _total, reports: _reports);
+    _savedLists[view] = list;
+    unawaited(widget.cache
+        .saveList(_user.id, _accountKey, view, list)
+        .catchError((Object e) => debugPrint('Could not save the list: $e')));
+  }
+
+  void _scheduleRetry() {
+    _retry?.cancel();
+    _retry = Timer(_retryAfter, () {
+      // Off screen it waits: coming back to the tab asks again.
+      if (mounted && widget.visible && _error != null) _refresh();
+    });
   }
 
   /// The RMUs that have reports, for the filter. Without them the RMUs
@@ -300,6 +431,7 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
             onUnauthorized: widget.onUnauthorized,
             photos: widget.photos,
             photoCache: widget.photoCache,
+            cache: widget.cache,
           ),
         ),
       );
@@ -316,8 +448,10 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
 
   String get _updatedLine {
     final at = _updatedAt;
-    if (at != null) return 'Updated ${formatShortTime(at)}';
-    return _loading ? 'Loading…' : 'Not loaded yet';
+    if (at == null) return _loading ? 'Loading…' : 'Not loaded yet';
+    final when = formatShortTime(at);
+    if (!_fromSaved) return 'Updated $when';
+    return _loading ? 'Saved $when · updating…' : 'Saved $when';
   }
 
   @override
@@ -469,14 +603,15 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
   Widget _body(ThemeData theme) {
     if (_reports.isEmpty) {
       if (_loading) return _scrollable(const CircularProgressIndicator());
-      if (_error != null) {
+      // Nothing from the server, and nothing saved for this list.
+      if (_error != null && _updatedAt == null) {
         return _scrollable(_message(
           theme,
           icon: Icons.cloud_off,
           title: 'Could not load the reports',
-          text: _updatedAt == null
-              ? '${_error!}\n\nConnect to the internet to load your '
-                  "package's reports."
+          text: _offline
+              ? "${_error!}\n\nThis list isn't saved on this phone yet. "
+                  'Connect to the internet to load it.'
               : _error!,
           action: FilledButton.tonalIcon(
             onPressed: _refresh,
@@ -486,17 +621,28 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
         ));
       }
       final own = _ownRmu;
-      return _scrollable(_message(
-        theme,
-        icon: Icons.inbox_outlined,
-        title: 'No reports found',
-        text: _filtered || _period != _Period.all
-            ? own == null
-                ? 'Try another RMU or a longer period, or clear the search.'
-                : 'Try a longer period, or clear the search.'
-            : own == null
-                ? 'Reports submitted in your package show here.'
-                : 'Reports submitted in ${own.rmuName} show here.',
+      return _scrollable(Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: _banner(theme),
+            ),
+          _message(
+            theme,
+            icon: Icons.inbox_outlined,
+            title: 'No reports found',
+            text: _filtered || _period != _Period.all
+                ? own == null
+                    ? 'Try another RMU or a longer period, or clear the '
+                        'search.'
+                    : 'Try a longer period, or clear the search.'
+                : own == null
+                    ? 'Reports submitted in your package show here.'
+                    : 'Reports submitted in ${own.rmuName} show here.',
+          ),
+        ],
       ));
     }
 
@@ -515,7 +661,7 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
       itemCount: items.length + offset + 1,
       itemBuilder: (context, i) {
-        if (hasBanner && i == 0) return _errorBanner(theme);
+        if (hasBanner && i == 0) return _banner(theme);
         final index = i - offset;
         if (index == items.length) return _footer(theme);
         final item = items[index];
@@ -538,6 +684,17 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
       );
     }
     if (_reports.length < _total) {
+      // The rest is on the server only.
+      if (_fromSaved || _offline) {
+        return Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            '${_reports.length} of $_total reports are saved on this phone.',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall,
+          ),
+        );
+      }
       return Center(
         child: TextButton(
           onPressed: () => _loadPage(more: true),
@@ -555,7 +712,30 @@ class _PackageReportsPageState extends State<PackageReportsPage> {
     );
   }
 
-  /// The list is shown, but the last try to update it failed.
+  /// The list is shown, but the last try to update it failed. Offline it
+  /// says when the list shown was saved.
+  Widget _banner(ThemeData theme) {
+    final at = _updatedAt;
+    if (_offline && at != null) {
+      final when = formatShortTime(at);
+      return Card(
+        margin: const EdgeInsets.only(top: 8, bottom: 4),
+        color: theme.colorScheme.secondaryContainer,
+        child: ListTile(
+          leading: Icon(Icons.cloud_off,
+              color: theme.colorScheme.onSecondaryContainer),
+          title: const Text('Offline'),
+          subtitle: Text(_fromSaved && _search.isNotEmpty
+              ? 'Searching only the list saved $when.'
+              : 'Showing the list saved $when. It updates when the phone '
+                  'has internet.'),
+          trailing: TextButton(onPressed: _refresh, child: const Text('Retry')),
+        ),
+      );
+    }
+    return _errorBanner(theme);
+  }
+
   Widget _errorBanner(ThemeData theme) => Card(
         margin: const EdgeInsets.only(top: 8, bottom: 4),
         color: theme.colorScheme.errorContainer,
