@@ -467,11 +467,15 @@ class ImagesTab extends StatelessWidget {
     required this.onCaptureLocation,
     required this.onPinOnMap,
     required this.onOpenSettings,
+    this.notice,
   });
 
   final Activity activity;
   final bool readOnly;
   final File Function(String name) photoFile;
+
+  /// Shown above the photos, e.g. while a report's photos download.
+  final Widget? notice;
   final bool cameraOpen;
   final bool locating;
   final String? locationError;
@@ -489,6 +493,7 @@ class ImagesTab extends StatelessWidget {
     return TabScroll(
       name: 'images',
       slivers: [
+        if (notice != null) SliverToBoxAdapter(child: notice),
         for (final kind in PhotoKind.values)
           SliverToBoxAdapter(child: _photoSection(context, kind)),
         SliverToBoxAdapter(

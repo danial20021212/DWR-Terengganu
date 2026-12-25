@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'config/api_config.dart';
-import 'screens/activities_page.dart';
+import 'screens/home_page.dart';
 import 'screens/login_page.dart';
 import 'services/activity_api.dart';
 import 'services/activity_store.dart';
@@ -10,6 +10,7 @@ import 'services/auth_api.dart';
 import 'services/auth_service.dart';
 import 'services/location_service.dart';
 import 'services/photo_store.dart';
+import 'services/report_photo_cache.dart';
 import 'services/session_store.dart';
 
 Future<void> main() async {
@@ -28,9 +29,10 @@ Future<void> main() async {
   await auth.load();
 
   final activityStore = ActivityStore();
+  final activityApi = ActivityApi(config: ApiConfig.current);
   final uploader = ActivityUploader(
     store: activityStore,
-    api: ActivityApi(config: ApiConfig.current),
+    api: activityApi,
     photos: photos,
     token: () => auth.sessionExpired ? null : auth.token,
     onUnauthorized: auth.markSessionExpired,
@@ -39,8 +41,10 @@ Future<void> main() async {
   runApp(SiteReportApp(
     auth: auth,
     activityStore: activityStore,
+    activityApi: activityApi,
     uploader: uploader,
     photos: photos,
+    photoCache: ReportPhotoCache(),
     locationService: LocationService(),
   ));
 }
@@ -50,15 +54,19 @@ class SiteReportApp extends StatefulWidget {
     super.key,
     required this.auth,
     required this.activityStore,
+    required this.activityApi,
     required this.uploader,
     required this.photos,
+    required this.photoCache,
     required this.locationService,
   });
 
   final AuthService auth;
   final ActivityStore activityStore;
+  final ActivityApi activityApi;
   final ActivityUploader uploader;
   final PhotoStore photos;
+  final ReportPhotoCache photoCache;
   final LocationService locationService;
 
   @override
@@ -103,7 +111,8 @@ class _SiteReportAppState extends State<SiteReportApp>
               configError: ApiConfig.current.error,
             );
           }
-          return ActivitiesPage(
+          final auth = widget.auth;
+          return HomePage(
             // A different user gets a fresh page with their own activities.
             key: ValueKey(user.id),
             user: user,
@@ -111,7 +120,11 @@ class _SiteReportAppState extends State<SiteReportApp>
             photos: widget.photos,
             locationService: widget.locationService,
             uploader: widget.uploader,
-            onLogout: widget.auth.signOut,
+            onLogout: auth.signOut,
+            api: widget.activityApi,
+            token: () => auth.sessionExpired ? null : auth.token,
+            onUnauthorized: auth.markSessionExpired,
+            photoCache: widget.photoCache,
           );
         },
       ),

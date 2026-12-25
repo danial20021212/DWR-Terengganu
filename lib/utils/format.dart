@@ -15,6 +15,20 @@ String formatDateTime(DateTime time) {
       '${_two(t.hour)}:${_two(t.minute)}:${_two(t.second)}';
 }
 
+/// Short, for lists: "today 14:05", "yesterday 14:05" or "16 Dec 2026 14:05"
+/// (Malaysia time).
+String formatShortTime(DateTime time, {DateTime? now}) {
+  final t = _malaysiaClock(time);
+  final day = DateTime(t.year, t.month, t.day);
+  final today = malaysiaToday(now);
+  final clock = '${_two(t.hour)}:${_two(t.minute)}';
+  if (day == today) return 'today $clock';
+  if (day == DateTime(today.year, today.month, today.day - 1)) {
+    return 'yesterday $clock';
+  }
+  return '${formatDay(day)} $clock';
+}
+
 /// For the API, e.g. 2026-12-16T14:05:09.000+08:00.
 String toMalaysiaIso(DateTime time) {
   final t = _malaysiaClock(time);

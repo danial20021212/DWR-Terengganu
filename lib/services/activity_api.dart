@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 import '../config/api_config.dart';
+import '../data/reference_data.dart';
 import '../models/activity.dart';
 import '../models/site_location.dart';
 import '../utils/format.dart';
@@ -49,6 +50,122 @@ class ServerReportSummary {
 
   /// The approval status, e.g. "1/3 pending". Null if the server sent none.
   final String? status;
+}
+
+/// A report in the Package tab's list: its main details, without the rows.
+/// It may be anyone's in the user's package.
+class ReportSummary {
+  const ReportSummary({
+    required this.id,
+    required this.date,
+    required this.package,
+    required this.rmuCode,
+    required this.rmuName,
+    required this.crewName,
+    required this.submittedById,
+    required this.submittedByName,
+    required this.activities,
+    required this.photoCount,
+    required this.labourCount,
+    this.status,
+    this.submittedAt,
+  });
+
+  /// The server id, which is also the SN.
+  final int id;
+  final DateTime date;
+  final int package;
+  final String rmuCode;
+  final String rmuName;
+  final String crewName;
+  final int? submittedById;
+  final String submittedByName;
+
+  /// The activities done, each once, e.g. "3018 - Shallow Patching".
+  final List<String> activities;
+  final int photoCount;
+  final int labourCount;
+
+  /// e.g. "1/3 pending". Null if the server sent none.
+  final String? status;
+  final DateTime? submittedAt;
+
+  /// How many steps of [approvalLine] have approved.
+  int get approvalsDone {
+    final done = int.tryParse(status?.split('/').first.trim() ?? '');
+    return (done ?? 0).clamp(0, approvalLine.length);
+  }
+
+  bool get isCompleted => approvalsDone == approvalLine.length;
+
+  /// e.g. "2/3 pending" or "3/3 completed".
+  String get statusLabel {
+    final steps = approvalLine.length;
+    return isCompleted ? '$steps/$steps completed' : '$approvalsDone/$steps pending';
+  }
+
+  /// Throws [FormatException] when a field the list needs is wrong.
+  factory ReportSummary.fromJson(Map<String, dynamic> json) {
+    T field<T>(String key) {
+      final value = json[key];
+      if (value is T) return value;
+      throw FormatException('A report in the list has no valid "$key".');
+    }
+
+    final date = parseIsoDay(field<String>('date'));
+    if (date == null) {
+      throw const FormatException('A report in the list has no valid "date".');
+    }
+    final by = json['submittedBy'];
+    final counts = json['counts'];
+    int count(String key) =>
+        counts is Map && counts[key] is int ? counts[key] as int : 0;
+    final activities = json['activities'];
+    return ReportSummary(
+      id: field<int>('id'),
+      date: date,
+      package: field<int>('package'),
+      rmuCode: field<String>('rmuCode'),
+      rmuName: field<String>('rmuName'),
+      crewName: field<String>('crewName'),
+      submittedById: by is Map && by['id'] is int ? by['id'] as int : null,
+      submittedByName:
+          by is Map && by['username'] is String ? by['username'] as String : '',
+      activities: [
+        for (final a in activities is List ? activities : const [])
+          if (a is Map && a['code'] is String)
+            (a['description'] as String? ?? '').isEmpty
+                ? a['code'] as String
+                : '${a['code']} - ${a['description']}',
+      ],
+      photoCount: count('photos'),
+      labourCount: count('labour'),
+      status: json['status'] is String ? json['status'] as String : null,
+      submittedAt: DateTime.tryParse(json['submittedAt'] as String? ?? ''),
+    );
+  }
+}
+
+/// One page of [ActivityApi.listReports].
+class ReportPage {
+  const ReportPage({required this.total, required this.reports});
+
+  /// How many reports match, over all pages.
+  final int total;
+  final List<ReportSummary> reports;
+}
+
+/// A package and RMU that has reports the user may see, for the RMU filter.
+class RmuOption {
+  const RmuOption({
+    required this.package,
+    required this.rmuCode,
+    required this.rmuName,
+  });
+
+  final int package;
+  final String rmuCode;
+  final String rmuName;
 }
 
 /// Sends submitted activities to the PRIMS backend and reads them back
@@ -101,6 +218,76 @@ class ActivityApi {
       }
       if (reports.isEmpty || found.length >= total) return found;
     }
+  }
+
+  /// The reports the user may see, newest day first: their own and every
+  /// report of their package (an admin's: every package). Optional filters:
+  /// one RMU, reports done on or after [from], and [search] for a crew name
+  /// or SN. Throws [ApiException].
+  Future<ReportPage> listReports(
+    String token, {
+    int? package,
+    String? rmuCode,
+    DateTime? from,
+    String? search,
+    int offset = 0,
+    int limit = 30,
+  }) async {
+    final json = await _api.send(
+      '/api/daily-work-reports',
+      (url) => _api.httpClient.get(
+        url.replace(queryParameters: {
+          'sort': 'date:desc',
+          'limit': '$limit',
+          'offset': '$offset',
+          if (package != null) 'package': '$package',
+          'rmuCode': ?rmuCode,
+          if (from != null) 'from': isoDay(from),
+          if (search != null && search.trim().isNotEmpty) 'q': search.trim(),
+        }),
+        headers: _headers(token),
+      ),
+      timeout: _readTimeout,
+    );
+    final reports = json['reports'];
+    final total = json['total'];
+    if (reports is! List || total is! int) throw _unexpected;
+    final found = <ReportSummary>[];
+    for (final r in reports) {
+      if (r is! Map<String, dynamic>) throw _unexpected;
+      try {
+        found.add(ReportSummary.fromJson(r));
+      } on FormatException {
+        throw _unexpected;
+      }
+    }
+    return ReportPage(total: total, reports: found);
+  }
+
+  /// Every package and RMU that has reports the user may see. Throws
+  /// [ApiException].
+  Future<List<RmuOption>> rmuOptions(String token) async {
+    final json = await _api.send(
+      '/api/daily-work-reports/filter-options',
+      (url) => _api.httpClient.get(url, headers: _headers(token)),
+      timeout: _readTimeout,
+    );
+    final options = json['options'];
+    if (options is! List) throw _unexpected;
+    final found = <RmuOption>[];
+    final seen = <String>{};
+    for (final o in options) {
+      // One per package and RMU: the server lists each division too.
+      if (o is! Map<String, dynamic>) continue;
+      final package = o['package'];
+      final code = o['rmuCode'];
+      final name = o['rmuName'];
+      if (package is! int || code is! String || name is! String) continue;
+      if (seen.add('$package/$code')) {
+        found.add(RmuOption(package: package, rmuCode: code, rmuName: name));
+      }
+    }
+    return found;
   }
 
   /// One report in full, as the server sends it. Throws [ApiException].

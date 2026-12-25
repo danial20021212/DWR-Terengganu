@@ -639,7 +639,7 @@ class _ActivityPageState extends State<ActivityPage>
             child: SafeArea(
               top: false,
               bottom: false,
-              child: _DetailsCard(
+              child: ActivityDetailsCard(
                 activity: _activity,
                 onEdit: _readOnly ? null : _editDetails,
               ),
@@ -649,7 +649,8 @@ class _ActivityPageState extends State<ActivityPage>
             handle: NestedScrollView.sliverOverlapAbsorberHandleFor(context),
             sliver: SliverPersistentHeader(
               pinned: true,
-              delegate: _TabBarHeader(_buildTabBar(context)),
+              delegate:
+                  PinnedTabBarHeader(sectionTabBar(context, _tabs, _activity)),
             ),
           ),
         ],
@@ -663,42 +664,45 @@ class _ActivityPageState extends State<ActivityPage>
     );
   }
 
-  PreferredSizeWidget _buildTabBar(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return TabBar(
-      controller: _tabs,
-      isScrollable: true,
-      tabAlignment: TabAlignment.start,
-      indicatorColor: Colors.red,
-      tabs: [
-        for (final section in ActivitySection.values)
-          Tab(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(section.label),
-                if ((_activity.rowCount(section) ?? 0) > 0) ...[
-                  const SizedBox(width: 6),
-                  Badge(
-                    label: Text('${_activity.rowCount(section)}'),
-                    backgroundColor: colors.primary,
-                  ),
-                ] else if (_activity.isFilled(section)) ...[
-                  const SizedBox(width: 6),
-                  const Icon(Icons.check_circle, size: 16, color: Colors.green),
-                ],
+}
+
+/// The tab per section, with how many rows each has.
+PreferredSizeWidget sectionTabBar(
+    BuildContext context, TabController controller, Activity activity) {
+  final colors = Theme.of(context).colorScheme;
+  return TabBar(
+    controller: controller,
+    isScrollable: true,
+    tabAlignment: TabAlignment.start,
+    indicatorColor: Colors.red,
+    tabs: [
+      for (final section in ActivitySection.values)
+        Tab(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(section.label),
+              if ((activity.rowCount(section) ?? 0) > 0) ...[
+                const SizedBox(width: 6),
+                Badge(
+                  label: Text('${activity.rowCount(section)}'),
+                  backgroundColor: colors.primary,
+                ),
+              ] else if (activity.isFilled(section)) ...[
+                const SizedBox(width: 6),
+                const Icon(Icons.check_circle, size: 16, color: Colors.green),
               ],
-            ),
+            ],
           ),
-      ],
-    );
-  }
+        ),
+    ],
+  );
 }
 
 /// Keeps the tab bar pinned under the app bar while the details card
 /// scrolls away.
-class _TabBarHeader extends SliverPersistentHeaderDelegate {
-  _TabBarHeader(this.tabBar);
+class PinnedTabBarHeader extends SliverPersistentHeaderDelegate {
+  PinnedTabBarHeader(this.tabBar);
   final PreferredSizeWidget tabBar;
 
   @override
@@ -716,15 +720,23 @@ class _TabBarHeader extends SliverPersistentHeaderDelegate {
   }
 
   @override
-  bool shouldRebuild(_TabBarHeader oldDelegate) => true;
+  bool shouldRebuild(PinnedTabBarHeader oldDelegate) => true;
 }
 
 /// The yellow card with the report's main details, as on the web system.
-class _DetailsCard extends StatelessWidget {
-  const _DetailsCard({required this.activity, required this.onEdit});
+class ActivityDetailsCard extends StatelessWidget {
+  const ActivityDetailsCard({
+    super.key,
+    required this.activity,
+    required this.onEdit,
+    this.submittedBy,
+  });
 
   final Activity activity;
   final VoidCallback? onEdit;
+
+  /// Shown for a report from the Package tab, which may be someone else's.
+  final String? submittedBy;
 
   @override
   Widget build(BuildContext context) {
@@ -781,6 +793,7 @@ class _DetailsCard extends StatelessWidget {
               ],
             ),
             inline('CREW NAME', activity.crewName),
+            if (submittedBy != null) inline('SUBMITTED BY', submittedBy!),
             inline('SN', activity.sn?.toString() ?? 'Given after upload'),
             stacked('REFERENCE NUMBER', activity.referenceNumber),
             inline('REPORTED AT', formatDay(activity.date)),
