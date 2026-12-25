@@ -36,7 +36,8 @@ class ActivityUploader extends ChangeNotifier {
   final Future<void> Function(String token) onUnauthorized;
 
   static const sessionExpiredMessage =
-      'Your session has expired. Log out and sign in again to upload.';
+      'Your session has expired. Log out in Profile and sign in again to '
+      'upload.';
 
   bool _busy = false;
   bool _again = false;

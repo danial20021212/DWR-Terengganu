@@ -136,6 +136,47 @@ void main() {
       });
       expect((await api.me('abc')).email, 'ali@jkr.gov.my');
     });
+
+    test('changePassword sends both passwords with the token', () async {
+      late http.Request sent;
+      final api = _api((req) async {
+        sent = req;
+        return _json({'ok': true}, 200);
+      });
+      await api.changePassword('abc', 'random', 'new-password');
+      expect(sent.method, 'POST');
+      expect(sent.url.path, '/api/auth/change-password');
+      expect(sent.headers['Authorization'], 'Bearer abc');
+      expect(jsonDecode(sent.body),
+          {'currentPassword': 'random', 'newPassword': 'new-password'});
+    });
+
+    test('changePassword: a wrong current password gives the server reason',
+        () async {
+      final api = _api((_) async => _json({
+            'error': 'wrong_password',
+            'detail': 'Current password is incorrect'
+          }, 400));
+      try {
+        await api.changePassword('abc', 'wrong', 'new-password');
+        fail('should have thrown');
+      } on ApiException catch (e) {
+        expect(e.kind, ApiErrorKind.rejected);
+        expect(e.message, 'Current password is incorrect');
+      }
+    });
+
+    test('changePassword is not sent twice after a dropped connection',
+        () async {
+      var tries = 0;
+      final api = _api((_) async {
+        tries++;
+        throw http.ClientException('connection reset');
+      });
+      await expectLater(api.changePassword('abc', 'random', 'new-password'),
+          throwsA(isA<ApiException>()));
+      expect(tries, 1);
+    });
   });
 
   group('AuthService', () {
@@ -215,6 +256,82 @@ void main() {
       await auth.load();
       await auth.signIn('ali@jkr.gov.my', 'secret');
       expect(auth.sessionExpired, isFalse);
+    });
+
+    test('refreshUser saves the new details from the server', () async {
+      await saveSession();
+      final auth = service((_) async => _json({
+            'user': {
+              ..._userJson,
+              'userLevel': 'Site Worker',
+              'pkg': 1,
+              'rmu': 'Kuching',
+              'rmuCode': '101',
+            }
+          }, 200));
+      await auth.load();
+      await auth.refreshUser();
+      expect(auth.user!.rmuCode, '101');
+
+      // Kept for the next start, even offline.
+      final again = service((_) async => throw http.ClientException('offline'));
+      await again.load();
+      expect(again.user!.package, 1);
+      expect(again.user!.rmuName, 'Kuching');
+    });
+
+    test('refreshUser offline throws and keeps the saved details', () async {
+      await saveSession();
+      final auth = service((_) async => throw http.ClientException('offline'));
+      await auth.load();
+      await expectLater(auth.refreshUser(),
+          throwsA(isA<ApiException>()
+              .having((e) => e.kind, 'kind', ApiErrorKind.network)));
+      expect(auth.user!.name, 'ali');
+      expect(auth.sessionExpired, isFalse);
+    });
+
+    test('refreshUser: a 401 marks the session expired', () async {
+      await saveSession();
+      final auth = service((_) async => _json({'error': 'unauthorized'}, 401));
+      await auth.load();
+      await expectLater(auth.refreshUser(), throwsA(isA<ApiException>()));
+      expect(auth.sessionExpired, isTrue);
+      expect(auth.user, isNotNull);
+    });
+
+    test('changePassword keeps the user signed in', () async {
+      await saveSession();
+      final auth = service((_) async => _json({'ok': true}, 200));
+      await auth.load();
+      await auth.changePassword('random', 'new-password');
+      expect(auth.user, isNotNull);
+      expect(auth.sessionExpired, isFalse);
+    });
+
+    test('changePassword: a 401 marks the session expired', () async {
+      await saveSession();
+      final auth = service((_) async => _json({'error': 'unauthorized'}, 401));
+      await auth.load();
+      await expectLater(auth.changePassword('random', 'new-password'),
+          throwsA(isA<ApiException>()));
+      expect(auth.sessionExpired, isTrue);
+    });
+
+    test('changePassword with an expired session does not ask the server',
+        () async {
+      await saveSession(expired: true);
+      var asked = 0;
+      final auth = service((_) async {
+        asked++;
+        return _json({'ok': true}, 200);
+      });
+      await auth.load();
+      await expectLater(
+          auth.changePassword('random', 'new-password'),
+          throwsA(isA<ApiException>()
+              .having((e) => e.message, 'message', sessionExpiredForAccount)));
+      expect(asked, 0);
     });
 
     test('sign-out removes the token', () async {

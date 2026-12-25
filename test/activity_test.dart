@@ -211,7 +211,6 @@ ActivitiesPage listPage(ActivityStore store, {ActivityUploader? uploader}) =>
       photos: photos,
       locationService: LocationService(),
       uploader: uploader ?? uploaderFor(store),
-      onLogout: () async {},
     );
 
 /// Ready to submit, and submitted.

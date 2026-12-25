@@ -11,7 +11,8 @@ import 'activity_page.dart';
 
 /// Shown when the server refused the token.
 const sessionExpiredForReports =
-    'Your session has expired. Log out and sign in again to see the reports.';
+    'Your session has expired. Log out in Profile and sign in again to see '
+    'the reports.';
 
 /// A report opened from the Package tab: read from the server and shown
 /// read only, like a submitted activity. It may be anyone's in the user's

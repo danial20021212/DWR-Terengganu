@@ -125,6 +125,9 @@ class _SiteReportAppState extends State<SiteReportApp>
             token: () => auth.sessionExpired ? null : auth.token,
             onUnauthorized: auth.markSessionExpired,
             photoCache: widget.photoCache,
+            sessionExpired: auth.sessionExpired,
+            onRefreshAccount: auth.refreshUser,
+            onChangePassword: auth.changePassword,
           );
         },
       ),

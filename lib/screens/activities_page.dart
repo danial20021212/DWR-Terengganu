@@ -22,7 +22,6 @@ class ActivitiesPage extends StatefulWidget {
     required this.photos,
     required this.locationService,
     required this.uploader,
-    required this.onLogout,
   });
 
   final AppUser user;
@@ -30,8 +29,6 @@ class ActivitiesPage extends StatefulWidget {
   final PhotoStore photos;
   final LocationService locationService;
   final ActivityUploader uploader;
-  /// Signs out, after the worker confirmed.
-  final Future<void> Function() onLogout;
 
   @override
   State<ActivitiesPage> createState() => _ActivitiesPageState();
@@ -155,30 +152,6 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
     await _reload();
   }
 
-  Future<void> _logout() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Log out?'),
-        content: const Text(
-          'Your drafts stay on this phone and come back when you sign in '
-          'again. Signing in needs an internet connection.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Log out'),
-          ),
-        ],
-      ),
-    );
-    if (ok == true) await widget.onLogout();
-  }
-
   Future<void> _delete(Activity activity) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -231,13 +204,6 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
               ),
             ],
           ),
-          actions: [
-            TextButton.icon(
-              onPressed: _logout,
-              icon: const Icon(Icons.logout),
-              label: const Text('Logout'),
-            ),
-          ],
           bottom: TabBar(
             tabs: [
               Tab(text: 'Drafts (${drafts.length})'),

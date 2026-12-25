@@ -413,6 +413,9 @@ void main() {
           token: () => 'good-token',
           onUnauthorized: (_) async {},
           photoCache: ReportPhotoCache(folder: folder),
+          sessionExpired: false,
+          onRefreshAccount: () async {},
+          onChangePassword: (_, _) async {},
         ),
       ));
       await tester.pumpAndSettle();
@@ -430,6 +433,18 @@ void main() {
       await tester.tap(find.text('My reports'));
       await tester.pumpAndSettle();
       expect(find.text('Drafts (0)'), findsOneWidget);
+      // Logging out moved to the Profile tab.
+      expect(find.text('Logout'), findsNothing);
+      expect(find.text('Log out'), findsNothing);
+
+      await tester.tap(find.text('Profile'));
+      await tester.pumpAndSettle();
+      expect(find.text('fikri@srams.my'), findsOneWidget);
+      final logout = find.widgetWithText(OutlinedButton, 'Log out');
+      await tester.scrollUntilVisible(logout, 200,
+          scrollable: find.byType(Scrollable).last);
+      expect(logout, findsOneWidget);
+      expect(find.text('New activity'), findsNothing);
     });
 
     for (final level in ['Engineering Consultant', 'Site Supervisor', 'Site Worker']) {

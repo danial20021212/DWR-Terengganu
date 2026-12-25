@@ -8,6 +8,10 @@ import 'api_client.dart';
 
 export 'api_client.dart' show ApiErrorKind, ApiException;
 
+/// Shown when the server refused the saved token for an account change.
+const sessionExpiredForAccount =
+    'Your session has expired. Log out and sign in again first.';
+
 class LoginResult {
   const LoginResult({required this.token, required this.user});
   final String token;
@@ -66,5 +70,31 @@ class AuthApi {
           ApiErrorKind.server, 'Unexpected reply from the server.');
     }
     return AppUser.fromJson(user);
+  }
+
+  /// Changes the account's password. The token stays valid.
+  ///
+  /// A wrong current password or a too short new one is
+  /// [ApiErrorKind.rejected], with the server's reason. Not retried after a
+  /// dropped connection: the first try may have gone through, and the
+  /// current password would then be wrong.
+  Future<void> changePassword(
+      String token, String currentPassword, String newPassword) async {
+    await _api.send(
+      '/api/auth/change-password',
+      (url) => _client.post(
+        url,
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        },
+        body: jsonEncode({
+          'currentPassword': currentPassword,
+          'newPassword': newPassword,
+        }),
+      ),
+      unauthorizedMessage: sessionExpiredForAccount,
+    );
   }
 }

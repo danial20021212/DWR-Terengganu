@@ -9,10 +9,11 @@ import '../services/photo_store.dart';
 import '../services/report_photo_cache.dart';
 import 'activities_page.dart';
 import 'package_reports_page.dart';
+import 'profile_page.dart';
 
 /// The signed-in user's home: a bottom bar between their own reports
-/// (drafts and submitted, which they work on) and their package's reports
-/// (everyone's, read only).
+/// (drafts and submitted, which they work on), their package's reports
+/// (everyone's, read only) and their profile.
 class HomePage extends StatefulWidget {
   const HomePage({
     super.key,
@@ -26,6 +27,9 @@ class HomePage extends StatefulWidget {
     required this.token,
     required this.onUnauthorized,
     required this.photoCache,
+    required this.sessionExpired,
+    required this.onRefreshAccount,
+    required this.onChangePassword,
   });
 
   final AppUser user;
@@ -39,17 +43,30 @@ class HomePage extends StatefulWidget {
   final Future<void> Function(String token) onUnauthorized;
   final ReportPhotoCache photoCache;
 
+  /// The server refused the saved token (see AuthService.sessionExpired).
+  final bool sessionExpired;
+
+  /// Gets the account's details from the server. Throws ApiException.
+  final Future<void> Function() onRefreshAccount;
+
+  /// Throws ApiException with a message for the user.
+  final Future<void> Function(String currentPassword, String newPassword)
+      onChangePassword;
+
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
 class _HomePageState extends State<HomePage> {
+  static const _package = 1;
+  static const _profile = 2;
+
   int _index = 0;
 
-  /// The Package tab is built the first time it is opened, so the server is
-  /// not asked for the package's reports until the user wants them. It is
-  /// kept after that.
-  bool _packageOpened = false;
+  /// The Package and Profile tabs are built the first time they are opened,
+  /// so the server is not asked for the package's reports until the user
+  /// wants them. They are kept after that.
+  final _opened = <int>{0};
 
   @override
   Widget build(BuildContext context) {
@@ -63,9 +80,8 @@ class _HomePageState extends State<HomePage> {
             photos: widget.photos,
             locationService: widget.locationService,
             uploader: widget.uploader,
-            onLogout: widget.onLogout,
           ),
-          if (_packageOpened)
+          if (_opened.contains(_package))
             PackageReportsPage(
               user: widget.user,
               api: widget.api,
@@ -73,7 +89,20 @@ class _HomePageState extends State<HomePage> {
               onUnauthorized: widget.onUnauthorized,
               photos: widget.photos,
               photoCache: widget.photoCache,
-              visible: _index == 1,
+              visible: _index == _package,
+            )
+          else
+            const SizedBox.shrink(),
+          if (_opened.contains(_profile))
+            ProfilePage(
+              user: widget.user,
+              store: widget.store,
+              uploader: widget.uploader,
+              sessionExpired: widget.sessionExpired,
+              onRefresh: widget.onRefreshAccount,
+              onChangePassword: widget.onChangePassword,
+              onLogout: widget.onLogout,
+              visible: _index == _profile,
             )
           else
             const SizedBox.shrink(),
@@ -83,7 +112,7 @@ class _HomePageState extends State<HomePage> {
         selectedIndex: _index,
         onDestinationSelected: (i) => setState(() {
           _index = i;
-          if (i == 1) _packageOpened = true;
+          _opened.add(i);
         }),
         destinations: const [
           NavigationDestination(
@@ -95,6 +124,11 @@ class _HomePageState extends State<HomePage> {
             icon: Icon(Icons.groups_outlined),
             selectedIcon: Icon(Icons.groups),
             label: 'Package',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.person_outline),
+            selectedIcon: Icon(Icons.person),
+            label: 'Profile',
           ),
         ],
       ),

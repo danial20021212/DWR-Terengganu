@@ -78,6 +78,54 @@ class AuthService extends ChangeNotifier {
 
     _checking = true;
     try {
+      await _fetchUser(session);
+    } on ApiException {
+      // A 401 marked the session as expired; anything else waits for the
+      // next check.
+    } catch (e) {
+      debugPrint('Session check failed: $e');
+    } finally {
+      _checking = false;
+    }
+  }
+
+  /// Gets the account's details from the server now (pull to refresh on the
+  /// Profile tab), e.g. after an admin changed its package or RMU.
+  ///
+  /// Throws [ApiException] when that fails; the saved details stay. A 401
+  /// marks the session as expired, as [checkSession] does.
+  Future<void> refreshUser() async {
+    final session = _session;
+    if (session == null) return;
+    if (session.expired) {
+      throw const ApiException(
+          ApiErrorKind.unauthorized, sessionExpiredForAccount);
+    }
+    await _fetchUser(session);
+  }
+
+  /// Needs the server. Throws [ApiException] with a message for the user,
+  /// e.g. when [currentPassword] is wrong. The user stays signed in.
+  Future<void> changePassword(
+      String currentPassword, String newPassword) async {
+    final session = _session;
+    if (session == null || session.expired) {
+      throw const ApiException(
+          ApiErrorKind.unauthorized, sessionExpiredForAccount);
+    }
+    try {
+      await _api.changePassword(session.token, currentPassword, newPassword);
+    } on ApiException catch (e) {
+      if (e.kind == ApiErrorKind.unauthorized) {
+        await markSessionExpired(session.token);
+      }
+      rethrow;
+    }
+  }
+
+  /// Asks the server who [session] is and saves the answer.
+  Future<void> _fetchUser(Session session) async {
+    try {
       final user = await _api.me(session.token);
       _lastChecked = DateTime.now();
       // Ignore the answer if the user signed out or in again meanwhile.
@@ -88,10 +136,7 @@ class AuthService extends ChangeNotifier {
         await _replace(
             Session(token: session.token, user: session.user, expired: true));
       }
-    } catch (e) {
-      debugPrint('Session check failed: $e');
-    } finally {
-      _checking = false;
+      rethrow;
     }
   }
 
