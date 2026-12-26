@@ -356,8 +356,8 @@ void main() {
 
       final uploaded = submittedSample().copyWith(sn: 41);
       final pending = <String?, (String, String)>{
-        null: ('Service Provider', '0/3 pending'), // server sent no status
-        '0/3 pending': ('Service Provider', '0/3 pending'),
+        null: ('Site Supervisor', '0/3 pending'), // server sent no status
+        '0/3 pending': ('Site Supervisor', '0/3 pending'),
         '1/3 pending': ('Engineering Consultant', '1/3 pending'),
         '2/3 pending': ('JKR', '2/3 pending'),
       };
@@ -569,7 +569,7 @@ void main() {
       expect(mine.isUploaded, isTrue);
       expect(mine.uploadedAt, DateTime.utc(2026, 12, 18, 2, 10));
       expect(mine.approvalStatus, '0/3 pending');
-      expect(mine.pendingWith!.party, 'Service Provider');
+      expect(mine.pendingWith!.party, 'Site Supervisor');
       expect((await store.get('draft'))!.sn, isNull);
       expect((await store.get('other'))!.sn, isNull);
       expect(uploader.problem, isNull);
@@ -1184,7 +1184,7 @@ void main() {
       // Sent to the (test) server straight away, which gave it SN 15.
       expect(saved.sn, 15);
       expect(find.text('Edit Details'), findsNothing);
-      expect(find.text('Pending approval by Service Provider'), findsOneWidget);
+      expect(find.text('Pending approval by Site Supervisor'), findsOneWidget);
       expect(find.textContaining('Status: 0/3 pending.'), findsOneWidget);
       expect(find.textContaining('SN 15'), findsWidgets);
       expect(find.text('P3/304/Mukah/2026/Dec/test/15'), findsOneWidget);
@@ -1212,7 +1212,7 @@ void main() {
       expect(find.text('Pending approval by Engineering Consultant'),
           findsOneWidget);
       expect(find.text('1/3 pending'), findsOneWidget); // the status chip
-      expect(find.text('Approved'), findsOneWidget); // the Service Provider
+      expect(find.text('Approved'), findsOneWidget); // the Site Supervisor
       expect(find.text('Pending'), findsOneWidget); // the Engineering Consultant
 
       await open('3/3 completed');

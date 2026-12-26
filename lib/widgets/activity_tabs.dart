@@ -138,36 +138,93 @@ class ApprovalLogTab extends StatelessWidget {
           _Empty(
             'No approval log is found!',
             hint: activity.isDraft
-                ? 'Approvers\' decisions show here after the report is '
-                    'submitted.'
-                : 'Approvers\' decisions show here once they sign.',
+                ? 'Everything that happens to the report shows here after it '
+                    'is submitted.'
+                : 'Everything that happens to the report shows here once the '
+                    'server has it.',
           )
         else
           SliverList.builder(
             itemCount: log.length,
-            itemBuilder: (context, i) {
-              final entry = log[i];
-              final colors = Theme.of(context).colorScheme;
-              return Card(
-                margin: const EdgeInsets.only(bottom: 8),
-                child: ListTile(
-                  leading: CircleAvatar(child: Text('${i + 1}')),
-                  title: Text(entry.name),
-                  subtitle: Text([
-                    entry.designation,
-                    formatDateTime(entry.at),
-                    if (entry.remarks.isNotEmpty) entry.remarks,
-                  ].join('\n')),
-                  isThreeLine: true,
-                  trailing: Icon(
-                    entry.approved ? Icons.check_circle : Icons.cancel,
-                    color: entry.approved ? Colors.green : colors.error,
-                  ),
-                ),
-              );
-            },
+            itemBuilder: (context, i) => _LogEntryCard(log[i], number: i + 1),
           ),
       ],
+    );
+  }
+}
+
+class _LogEntryCard extends StatelessWidget {
+  const _LogEntryCard(this.entry, {required this.number});
+  final ApprovalLogEntry entry;
+  final int number;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.textTheme.bodySmall
+        ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final (icon, color) = switch (entry.action) {
+      ApprovalAction.submitted => (Icons.send, theme.colorScheme.primary),
+      ApprovalAction.approved => (Icons.check_circle, Colors.green),
+      ApprovalAction.rejected => (Icons.cancel, theme.colorScheme.error),
+      ApprovalAction.updated => (Icons.edit, theme.colorScheme.primary),
+    };
+    final changes = entry.changes;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: ListTile(
+        leading: CircleAvatar(child: Text('$number')),
+        title: Text(entry.action.label),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('${entry.name} (${entry.role})'),
+            Text(formatDateTime(entry.at), style: muted),
+            if (entry.comment.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text('“${entry.comment}”',
+                    style: theme.textTheme.bodyMedium),
+              ),
+            if (changes != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(changes.isEmpty
+                    ? 'Nothing was changed.'
+                    : changes.map((c) => c.text).join('\n')),
+              ),
+          ],
+        ),
+        trailing: Icon(icon, color: color),
+      ),
+    );
+  }
+}
+
+/// Why the report came back, for the worker who corrects it.
+class ReturnedNotice extends StatelessWidget {
+  const ReturnedNotice({super.key, required this.activity});
+  final Activity activity;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final rejection = activity.lastRejection;
+    return Card(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      color: colors.errorContainer,
+      child: ListTile(
+        leading:
+            Icon(Icons.assignment_return, color: colors.onErrorContainer),
+        title: Text(rejection == null
+            ? 'Rejected'
+            : 'Rejected by ${rejection.name} (${rejection.role})'),
+        subtitle: Text([
+          if (rejection != null) '“${rejection.comment}”',
+          'Correct the report, then send it back from the Approval tab. The '
+              'date, RMU and crew stay as they are.',
+        ].join('\n')),
+      ),
     );
   }
 }
@@ -634,10 +691,19 @@ class ApprovalTab extends StatelessWidget {
     this.uploading = false,
     this.uploadProblem,
     this.onUploadNow,
+    this.onSendBack,
+    this.sendingBack = false,
   });
 
   final Activity activity;
   final VoidCallback onSubmit;
+
+  /// Sends a returned report back to the approver. Null where it is only
+  /// viewed.
+  final VoidCallback? onSendBack;
+
+  /// It is being sent back right now.
+  final bool sendingBack;
 
   /// The uploader is sending right now.
   final bool uploading;
@@ -645,6 +711,179 @@ class ApprovalTab extends StatelessWidget {
   /// Why the last upload try stopped, e.g. no internet.
   final String? uploadProblem;
   final VoidCallback? onUploadNow;
+
+  /// Where the report is on the approval line, for one on the server.
+  Widget _statusCard(ThemeData theme) {
+    final completed = activity.isApprovalCompleted;
+    final rejection = activity.lastRejection;
+    final (color, icon, title) = activity.isReturned
+        ? (
+            theme.colorScheme.errorContainer,
+            const Icon(Icons.assignment_return),
+            'Rejected by ${activity.pendingWith!.party}, waiting for '
+                'corrections',
+          )
+        : completed
+            ? (
+                Colors.green.shade50,
+                const Icon(Icons.verified, color: Colors.green),
+                'Completed, approved by all',
+              )
+            : (
+                theme.colorScheme.secondaryContainer,
+                const Icon(Icons.hourglass_top),
+                'Pending approval by ${activity.pendingWith!.party}',
+              );
+    return Card(
+      color: color,
+      child: ListTile(
+        leading: icon,
+        title: Text(title),
+        subtitle: Text([
+          if (activity.isReturned && rejection != null)
+            '${rejection.name}: “${rejection.comment}”\n',
+          'Status: ${activity.approvalStatusLabel}.',
+          if (activity.submittedAt != null)
+            'Submitted ${formatDateTime(activity.submittedAt!)}.',
+          if (activity.uploadedAt != null)
+            'Received by the server ${formatDateTime(activity.uploadedAt!)}.',
+          'SN ${activity.sn}.',
+          if (completed)
+            'It can no longer be edited.'
+          else if (!activity.isReturned)
+            'It can only be edited if an approver rejects it.',
+        ].join(' ')),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return TabScroll(
+      name: 'approval',
+      slivers: [
+        if (activity.isDraft && activity.uploadError != null)
+          SliverToBoxAdapter(
+            child: Card(
+              color: theme.colorScheme.errorContainer,
+              child: ListTile(
+                leading: Icon(Icons.error_outline,
+                    color: theme.colorScheme.onErrorContainer),
+                title: const Text('The server did not accept this activity'),
+                subtitle: Text(
+                    '${activity.uploadError}\nFix it and submit again.'),
+              ),
+            ),
+          ),
+        SliverToBoxAdapter(
+          child: activity.isReturned && onSendBack != null
+              ? _ReadyCard(
+                  activity: activity,
+                  title: 'Before you send it back',
+                  button: sendingBack ? 'Sending…' : 'Send back for approval',
+                  note: 'Needs internet. It goes to '
+                      '${activity.pendingWith!.party} again.',
+                  onPressed: sendingBack ? null : onSendBack,
+                )
+              : activity.isUploaded
+                  ? _statusCard(theme)
+                  : activity.waitingToUpload
+                      ? _WaitingToUploadCard(
+                          activity: activity,
+                          uploading: uploading,
+                          problem: uploadProblem,
+                          onUploadNow: onUploadNow,
+                        )
+                      : _ReadyCard(
+                          activity: activity,
+                          title: 'Before you submit',
+                          button: 'Submit for approval',
+                          onPressed: onSubmit,
+                        ),
+        ),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(4, 24, 4, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Approval line', style: theme.textTheme.titleMedium),
+                const SizedBox(height: 4),
+                Text(
+                  'Each approval moves the status one step, from '
+                  '0/${approvalLine.length} pending to '
+                  '${approvalLine.length}/${approvalLine.length} completed. '
+                  'A rejection keeps it where it is: the report is '
+                  'corrected and goes to the same approver again.',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+        ),
+        SliverList.builder(
+          itemCount: approvalLine.length,
+          itemBuilder: (context, i) {
+            final step = approvalLine[i];
+            final approved = activity.isUploaded && i < activity.approvalsDone;
+            final pending = activity.pendingWith == step;
+            final rejected = pending && activity.isReturned;
+            return ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+              leading: CircleAvatar(
+                backgroundColor: approved
+                    ? Colors.green
+                    : rejected
+                        ? theme.colorScheme.error
+                        : pending
+                            ? theme.colorScheme.primary
+                            : null,
+                foregroundColor: approved
+                    ? Colors.white
+                    : pending
+                        ? theme.colorScheme.onPrimary
+                        : null,
+                child: Text('${step.slot}'),
+              ),
+              title: Text(step.party),
+              trailing: Text(
+                approved
+                    ? 'Approved'
+                    : rejected
+                        ? 'Rejected'
+                        : pending
+                            ? 'Pending'
+                            : '-',
+                style: theme.textTheme.labelLarge,
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
+/// What the report has and still needs, with the button to submit it or send
+/// it back.
+class _ReadyCard extends StatelessWidget {
+  const _ReadyCard({
+    required this.activity,
+    required this.title,
+    required this.button,
+    required this.onPressed,
+    this.note,
+  });
+
+  final Activity activity;
+  final String title;
+  final String button;
+  final String? note;
+
+  /// Null while it can't be pressed. It is off as well while something the
+  /// report needs is missing.
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
@@ -673,163 +912,65 @@ class ApprovalTab extends StatelessWidget {
     String count(int n, String one, String many) =>
         n == 0 ? 'No $many' : '$n ${n == 1 ? one : many}';
 
-    return TabScroll(
-      name: 'approval',
-      slivers: [
-        if (activity.isDraft && activity.uploadError != null)
-          SliverToBoxAdapter(
-            child: Card(
-              color: theme.colorScheme.errorContainer,
-              child: ListTile(
-                leading: Icon(Icons.error_outline,
-                    color: theme.colorScheme.onErrorContainer),
-                title: const Text('The server did not accept this activity'),
-                subtitle: Text(
-                    '${activity.uploadError}\nFix it and submit again.'),
-              ),
+    final below = ready
+        ? note
+        : 'Fix the items marked in red first. The others are optional.';
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(title, style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
+            // The "Add ..." items have their own lines below.
+            for (final item in missing)
+              if (!item.startsWith('Add ')) check(false, item),
+            check(
+                activity.accomplishments.isNotEmpty,
+                count(activity.accomplishments.length, 'accomplishment',
+                    'accomplishments')),
+            check(activity.labour.isNotEmpty,
+                count(activity.labour.length, 'labour row', 'labour rows')),
+            check(
+                activity.equipment.isNotEmpty,
+                count(activity.equipment.length, 'equipment row',
+                    'equipment rows'),
+                optional: true),
+            check(
+                activity.material.isNotEmpty,
+                count(activity.material.length, 'material row',
+                    'material rows'),
+                optional: true),
+            check(activity.location != null,
+                activity.location == null ? 'No location' : 'Location added'),
+            check(activity.allPhotos.isNotEmpty,
+                count(activity.allPhotos.length, 'photo', 'photos'),
+                optional: true),
+            check(
+                activity.generalRemarks.trim().isNotEmpty,
+                activity.generalRemarks.trim().isEmpty
+                    ? 'No general remarks'
+                    : 'General remarks written',
+                optional: true),
+            const SizedBox(height: 8),
+            FilledButton.icon(
+              onPressed: ready ? onPressed : null,
+              icon: const Icon(Icons.send),
+              label: Text(button),
             ),
-          ),
-        SliverToBoxAdapter(
-          child: activity.isUploaded
-              ? Card(
-                  color: activity.isApprovalCompleted
-                      ? Colors.green.shade50
-                      : theme.colorScheme.secondaryContainer,
-                  child: ListTile(
-                    leading: activity.isApprovalCompleted
-                        ? const Icon(Icons.verified, color: Colors.green)
-                        : const Icon(Icons.hourglass_top),
-                    title: Text(switch (activity.pendingWith) {
-                      final step? => 'Pending approval by ${step.party}',
-                      null => 'Completed, approved by all',
-                    }),
-                    subtitle: Text(
-                      'Status: ${activity.approvalStatusLabel}. '
-                      '${activity.submittedAt == null ? '' : 'Submitted ${formatDateTime(activity.submittedAt!)}. '}'
-                      '${activity.uploadedAt == null ? '' : 'Received by the server ${formatDateTime(activity.uploadedAt!)}. '}'
-                      'SN ${activity.sn}. It can no longer be edited.',
-                    ),
-                  ),
-                )
-              : activity.waitingToUpload
-              ? _WaitingToUploadCard(
-                  activity: activity,
-                  uploading: uploading,
-                  problem: uploadProblem,
-                  onUploadNow: onUploadNow,
-                )
-              : Card(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text('Before you submit',
-                            style: theme.textTheme.titleMedium),
-                        const SizedBox(height: 4),
-                        // The "Add ..." items have their own lines below.
-                        for (final item in missing)
-                          if (!item.startsWith('Add ')) check(false, item),
-                        check(activity.accomplishments.isNotEmpty,
-                            count(activity.accomplishments.length,
-                                'accomplishment', 'accomplishments')),
-                        check(activity.labour.isNotEmpty,
-                            count(activity.labour.length, 'labour row',
-                                'labour rows')),
-                        check(activity.equipment.isNotEmpty,
-                            count(activity.equipment.length, 'equipment row',
-                                'equipment rows'),
-                            optional: true),
-                        check(activity.material.isNotEmpty,
-                            count(activity.material.length, 'material row',
-                                'material rows'),
-                            optional: true),
-                        check(activity.location != null,
-                            activity.location == null
-                                ? 'No location'
-                                : 'Location added'),
-                        check(activity.allPhotos.isNotEmpty,
-                            count(activity.allPhotos.length, 'photo', 'photos'),
-                            optional: true),
-                        check(activity.generalRemarks.trim().isNotEmpty,
-                            activity.generalRemarks.trim().isEmpty
-                                ? 'No general remarks'
-                                : 'General remarks written',
-                            optional: true),
-                        const SizedBox(height: 8),
-                        FilledButton.icon(
-                          onPressed: ready ? onSubmit : null,
-                          icon: const Icon(Icons.send),
-                          label: const Text('Submit for approval'),
-                        ),
-                        if (!ready)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Text(
-                              'Fix the items marked in red first. The '
-                              'others are optional.',
-                              style: theme.textTheme.bodySmall,
-                              textAlign: TextAlign.center,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-        ),
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(4, 24, 4, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Approval line', style: theme.textTheme.titleMedium),
-                const SizedBox(height: 4),
-                Text(
-                  'Each approval moves the status one step, from '
-                  '0/${approvalLine.length} pending to '
-                  '${approvalLine.length}/${approvalLine.length} completed. '
-                  'A rejection keeps it where it is.',
+            if (below != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  below,
                   style: theme.textTheme.bodySmall,
+                  textAlign: TextAlign.center,
                 ),
-              ],
-            ),
-          ),
-        ),
-        SliverList.builder(
-          itemCount: approvalLine.length,
-          itemBuilder: (context, i) {
-            final step = approvalLine[i];
-            final approved = activity.isUploaded && i < activity.approvalsDone;
-            final pending = activity.pendingWith == step;
-            return ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-              leading: CircleAvatar(
-                backgroundColor: approved
-                    ? Colors.green
-                    : pending
-                        ? theme.colorScheme.primary
-                        : null,
-                foregroundColor: approved
-                    ? Colors.white
-                    : pending
-                        ? theme.colorScheme.onPrimary
-                        : null,
-                child: Text('${step.slot}'),
               ),
-              title: Text(step.party),
-              trailing: Text(
-                approved
-                    ? 'Approved'
-                    : pending
-                        ? 'Pending'
-                        : '-',
-                style: theme.textTheme.labelLarge,
-              ),
-            );
-          },
+          ],
         ),
-      ],
+      ),
     );
   }
 }

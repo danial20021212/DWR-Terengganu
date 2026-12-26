@@ -36,6 +36,9 @@ class Activity {
     this.submittedAt,
     this.uploadedAt,
     this.approvalStatus,
+    this.returned = false,
+    this.revision,
+    this.photoIds = const {},
     this.uploadError,
     this.lastSection = ActivitySection.accomplishment,
   });
@@ -78,7 +81,7 @@ class Activity {
   /// captures or pins it in the Image tab.
   final SiteLocation? location;
 
-  /// Filled by the server as approvers sign. Empty on the phone for now.
+  /// Everything that happened to the report on the server, oldest first.
   final List<ApprovalLogEntry> approvalLog;
 
   final ActivityStatus status;
@@ -90,6 +93,18 @@ class Activity {
   /// The server's status, e.g. "1/3 pending" or "3/3 completed": how many
   /// steps of [approvalLine] have approved. Null until the server sends one.
   final String? approvalStatus;
+
+  /// An approver rejected it, and it waits for the worker's changes. The
+  /// status stays where it was.
+  final bool returned;
+
+  /// Goes up by one on the server with every approval, rejection and update.
+  /// A higher one there means this copy is old. Null counts as 1.
+  final int? revision;
+
+  /// The server's id of each photo it has, by the photo's name on this phone.
+  /// A photo not in here is new to the server.
+  final Map<String, int> photoIds;
 
   /// Why the server sent it back to the drafts, shown until it is
   /// submitted again.
@@ -106,6 +121,18 @@ class Activity {
 
   /// Submitted on the phone, but not sent to the server yet.
   bool get waitingToUpload => isSubmitted && sn == null;
+
+  /// Rejected, and waiting for the worker's changes.
+  bool get isReturned => isUploaded && returned;
+
+  /// Whether the worker may change its sections. A submitted report only
+  /// while it is returned.
+  bool get canEdit => isDraft || isReturned;
+
+  /// The last rejection, with its comment. Null when there is none.
+  ApprovalLogEntry? get lastRejection => approvalLog
+      .where((e) => e.action == ApprovalAction.rejected)
+      .lastOrNull;
 
   /// How many steps of [approvalLine] have approved, read from
   /// [approvalStatus]. 0 while the server has not sent a status.
@@ -220,6 +247,9 @@ class Activity {
     int? sn,
     DateTime? uploadedAt,
     String? approvalStatus,
+    bool? returned,
+    int? revision,
+    List<ApprovalLogEntry>? approvalLog,
     Object? uploadError = _keep,
     ActivitySection? lastSection,
   }) {
@@ -245,13 +275,16 @@ class Activity {
       location: identical(location, _keep)
           ? this.location
           : location as SiteLocation?,
-      approvalLog: approvalLog,
+      approvalLog: approvalLog ?? this.approvalLog,
       status: status ?? this.status,
       submittedAt: identical(submittedAt, _keep)
           ? this.submittedAt
           : submittedAt as DateTime?,
       uploadedAt: uploadedAt ?? this.uploadedAt,
       approvalStatus: approvalStatus ?? this.approvalStatus,
+      returned: returned ?? this.returned,
+      revision: revision ?? this.revision,
+      photoIds: photoIds,
       uploadError: identical(uploadError, _keep)
           ? this.uploadError
           : uploadError as String?,
@@ -313,6 +346,9 @@ class Activity {
         'submittedAt': submittedAt?.toUtc().toIso8601String(),
         'uploadedAt': uploadedAt?.toUtc().toIso8601String(),
         'approvalStatus': approvalStatus,
+        'returned': returned,
+        'revision': revision,
+        'photoIds': photoIds,
         'uploadError': uploadError,
         'lastSection': lastSection.name,
       };
@@ -350,12 +386,19 @@ class Activity {
       location: json['location'] == null
           ? null
           : SiteLocation.fromJson(json['location'] as Map<String, dynamic>),
-      approvalLog: list('approvalLog', ApprovalLogEntry.fromJson),
+      approvalLog: ApprovalLogEntry.listFrom(json['approvalLog']),
       status: ActivityStatus.values.asNameMap()[json['status']] ??
           ActivityStatus.draft,
       submittedAt: _time(json['submittedAt']),
       uploadedAt: _time(json['uploadedAt']),
       approvalStatus: json['approvalStatus'] as String?,
+      returned: json['returned'] as bool? ?? false,
+      revision: (json['revision'] as num?)?.toInt(),
+      photoIds: {
+        for (final MapEntry(:key, :value)
+            in (json['photoIds'] as Map<String, dynamic>? ?? const {}).entries)
+          key: (value as num).toInt(),
+      },
       uploadError: json['uploadError'] as String?,
       lastSection: ActivitySection.values.asNameMap()[json['lastSection']] ??
           ActivitySection.accomplishment,
@@ -555,38 +598,150 @@ class ResourceRow {
       );
 }
 
-/// One approver's decision. Comes from the server.
+enum ApprovalAction {
+  submitted('Submitted'),
+  approved('Approved'),
+  rejected('Rejected'),
+  updated('Corrected and sent back');
+
+  const ApprovalAction(this.label);
+  final String label;
+}
+
+/// One entry of the approval log. Comes from the server, and is kept in the
+/// server's own format.
 class ApprovalLogEntry {
   const ApprovalLogEntry({
+    required this.action,
     required this.name,
-    required this.designation,
+    required this.userLevel,
     required this.at,
-    required this.approved,
-    this.remarks = '',
+    this.step,
+    this.comment = '',
+    this.changes,
   });
 
+  final ApprovalAction action;
+
+  /// Who did it, and their user level at the time.
   final String name;
-  final String designation;
+  final String userLevel;
   final DateTime at;
-  final bool approved;
-  final String remarks;
+
+  /// The step of [approvalLine] approved or rejected, from 1.
+  final int? step;
+  final String comment;
+
+  /// What an update changed. Empty when it was sent back as it was; null for
+  /// the other actions.
+  final List<SectionChange>? changes;
+
+  /// e.g. "Engineering Consultant", or "Admin, for Site Supervisor" when an
+  /// Admin acted at another party's step.
+  String get role {
+    final party =
+        approvalLine.where((s) => s.slot == step).firstOrNull?.party;
+    return party == null || party == userLevel
+        ? userLevel
+        : '$userLevel, for $party';
+  }
 
   Map<String, dynamic> toJson() => {
-        'name': name,
-        'designation': designation,
+        'action': action.name,
+        'step': step,
+        'by': {'username': name, 'userLevel': userLevel},
+        'comment': comment,
+        'changes':
+            changes == null ? null : [for (final c in changes!) c.toJson()],
         'at': at.toUtc().toIso8601String(),
-        'approved': approved,
-        'remarks': remarks,
       };
 
-  factory ApprovalLogEntry.fromJson(Map<String, dynamic> json) =>
-      ApprovalLogEntry(
-        name: json['name'] as String? ?? '',
-        designation: json['designation'] as String? ?? '',
-        at: _time(json['at']) ?? DateTime.fromMillisecondsSinceEpoch(0),
-        approved: json['approved'] as bool? ?? true,
-        remarks: json['remarks'] as String? ?? '',
-      );
+  /// The entries in [json], a list from the server or the phone. Anything
+  /// that can't be read is left out.
+  static List<ApprovalLogEntry> listFrom(Object? json) => [
+        for (final e in json is List ? json : const [])
+          if (e is Map<String, dynamic>) ?_read(e),
+      ];
+
+  static ApprovalLogEntry? _read(Map<String, dynamic> json) {
+    final action = ApprovalAction.values.asNameMap()[json['action']];
+    final at = _time(json['at']);
+    if (action == null || at == null) return null;
+    final by = json['by'];
+    String text(Object? value) => value is String ? value : '';
+    final changes = json['changes'];
+    return ApprovalLogEntry(
+      action: action,
+      name: text(by is Map ? by['username'] : null),
+      userLevel: text(by is Map ? by['userLevel'] : null),
+      at: at,
+      step: json['step'] is int ? json['step'] as int : null,
+      comment: text(json['comment']),
+      changes: changes is! List
+          ? null
+          : [
+              for (final c in changes)
+                if (c is Map<String, dynamic>) SectionChange.fromJson(c),
+            ],
+    );
+  }
+}
+
+/// How much of one section an update changed.
+class SectionChange {
+  const SectionChange(
+    this.section, {
+    this.added = 0,
+    this.changed = 0,
+    this.removed = 0,
+  });
+
+  /// The server's name for it, e.g. "labour".
+  final String section;
+
+  /// Rows, or photos.
+  final int added;
+  final int changed;
+  final int removed;
+
+  static const _names = {
+    'accomplishment': 'Accomplishment',
+    'labour': 'Labour',
+    'equipment': 'Equipment',
+    'material': 'Material',
+    'photos': 'Photos',
+    'remarks': 'General remarks',
+    'location': 'Location',
+  };
+
+  /// e.g. "Labour: 1 added, 2 changed", or "Location changed".
+  String get text {
+    final name = _names[section] ?? section;
+    if (section == 'remarks' || section == 'location') return '$name changed';
+    final parts = [
+      if (added > 0) '$added added',
+      if (changed > 0) '$changed changed',
+      if (removed > 0) '$removed removed',
+    ];
+    return '$name: ${parts.join(', ')}';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'section': section,
+        'added': added,
+        'changed': changed,
+        'removed': removed,
+      };
+
+  factory SectionChange.fromJson(Map<String, dynamic> json) {
+    int count(String key) => json[key] is int ? json[key] as int : 0;
+    return SectionChange(
+      json['section'] is String ? json['section'] as String : '',
+      added: count('added'),
+      changed: count('changed'),
+      removed: count('removed'),
+    );
+  }
 }
 
 int _idCount = 0;

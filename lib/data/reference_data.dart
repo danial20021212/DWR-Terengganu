@@ -242,11 +242,12 @@ class ApprovalStep {
 }
 
 /// Who approves a submitted report, in order. The server's status counts the
-/// approvals so far: 0/3 pending (waiting for the Service Provider), 1/3
+/// approvals so far: 0/3 pending (waiting for the Site Supervisor), 1/3
 /// pending, 2/3 pending, then 3/3 completed once JKR approves. A rejection
-/// leaves the status where it is.
+/// leaves the status where it is: the worker corrects the report, and it
+/// waits for the same step again.
 const approvalLine = <ApprovalStep>[
-  ApprovalStep(1, 'Service Provider'),
+  ApprovalStep(1, 'Site Supervisor'),
   ApprovalStep(2, 'Engineering Consultant'),
   ApprovalStep(3, 'JKR'),
 ];

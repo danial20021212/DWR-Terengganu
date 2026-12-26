@@ -21,6 +21,8 @@ class UploadResult {
     required this.receivedAt,
     required this.alreadyReceived,
     this.status,
+    this.revision,
+    this.approvalLog = const [],
   });
 
   /// The serial number the server gave the activity.
@@ -29,6 +31,11 @@ class UploadResult {
 
   /// The approval status, e.g. "0/3 pending". Null if the server sent none.
   final String? status;
+
+  /// See [Activity.revision]. 1 for a new report. Null if the server sent
+  /// none.
+  final int? revision;
+  final List<ApprovalLogEntry> approvalLog;
 
   /// The server had it already from an earlier try.
   final bool alreadyReceived;
@@ -40,6 +47,7 @@ class ServerReportSummary {
     required this.id,
     required this.clientId,
     this.status,
+    this.revision,
   });
 
   /// The server id (the SN).
@@ -50,6 +58,9 @@ class ServerReportSummary {
 
   /// The approval status, e.g. "1/3 pending". Null if the server sent none.
   final String? status;
+
+  /// See [Activity.revision]. Null if the server sent none.
+  final int? revision;
 }
 
 /// A report in the Package tab's list: its main details, without the rows.
@@ -68,6 +79,7 @@ class ReportSummary {
     required this.photoCount,
     required this.labourCount,
     this.status,
+    this.returned = false,
     this.submittedAt,
     this.json = const {},
   });
@@ -89,6 +101,9 @@ class ReportSummary {
 
   /// e.g. "1/3 pending". Null if the server sent none.
   final String? status;
+
+  /// Rejected, and waiting for the changes of whoever submitted it.
+  final bool returned;
   final DateTime? submittedAt;
 
   /// As the server sent it, to save on the phone and read back with
@@ -146,6 +161,7 @@ class ReportSummary {
       photoCount: count('photos'),
       labourCount: count('labour'),
       status: json['status'] is String ? json['status'] as String : null,
+      returned: json['returned'] == true,
       submittedAt: DateTime.tryParse(json['submittedAt'] as String? ?? ''),
       json: json,
     );
@@ -220,6 +236,7 @@ class ActivityApi {
           id: id,
           clientId: clientId,
           status: status is String ? status : null,
+          revision: r['revision'] is int ? r['revision'] as int : null,
         ));
       }
       if (reports.isEmpty || found.length >= total) return found;
@@ -229,13 +246,15 @@ class ActivityApi {
   /// The reports the user may see, newest day first: their own and every
   /// report of their package (an admin's: every package). Optional filters:
   /// one RMU, reports done on or after [from], and [search] for a crew name
-  /// or SN. Throws [ApiException].
+  /// or SN. With [awaitingMe], only the ones waiting for the user to approve
+  /// or reject, oldest day first. Throws [ApiException].
   Future<ReportPage> listReports(
     String token, {
     int? package,
     String? rmuCode,
     DateTime? from,
     String? search,
+    bool awaitingMe = false,
     int offset = 0,
     int limit = 30,
   }) async {
@@ -243,7 +262,8 @@ class ActivityApi {
       '/api/daily-work-reports',
       (url) => _api.httpClient.get(
         url.replace(queryParameters: {
-          'sort': 'date:desc',
+          'sort': awaitingMe ? 'date:asc' : 'date:desc',
+          if (awaitingMe) 'awaiting': 'me',
           'limit': '$limit',
           'offset': '$offset',
           if (package != null) 'package': '$package',
@@ -303,9 +323,7 @@ class ActivityApi {
       (url) => _api.httpClient.get(url, headers: _headers(token)),
       timeout: _readTimeout,
     );
-    final report = json['report'];
-    if (report is! Map<String, dynamic>) throw _unexpected;
-    return report;
+    return _reportIn(json);
   }
 
   /// A photo file, from its url in the report (/api/...). Throws
@@ -347,6 +365,78 @@ class ActivityApi {
   static const _photoUnreachable = ApiException(ApiErrorKind.network,
       "Can't reach the server to download a photo. Try again later.");
 
+  /// Approves or rejects report [id] at the step it waits for, and returns
+  /// it as it is now. [revision] is the one the user saw: when the report
+  /// changed since, the server refuses (409). Throws [ApiException].
+  Future<Map<String, dynamic>> decide(
+    String token,
+    int id, {
+    required bool approve,
+    required int revision,
+    String comment = '',
+  }) async {
+    final json = await _api.send(
+      '/api/daily-work-reports/$id/${approve ? 'approve' : 'reject'}',
+      (url) => _api.httpClient.post(
+        url,
+        headers: {..._headers(token), 'Content-Type': 'application/json'},
+        body: jsonEncode({'revision': revision, 'comment': comment.trim()}),
+      ),
+      timeout: _readTimeout,
+    );
+    return _reportIn(json);
+  }
+
+  /// Sends the changed sections of a returned report back to the approver,
+  /// with its new photos, and returns it as it is now. New photos whose file
+  /// is gone are left out. Throws [ApiException]: with status 409 when the
+  /// server's copy is another revision, or is not returned any more.
+  Future<Map<String, dynamic>> update(
+    String token,
+    Activity activity,
+    File Function(String name) photoFile,
+  ) async {
+    final files = <String, File>{
+      for (final name in activity.allPhotos)
+        if (!activity.photoIds.containsKey(name) &&
+            photoFile(name).existsSync())
+          name: photoFile(name),
+    };
+    final json = await _sendReport(
+      'PUT',
+      '/api/daily-work-reports/${activity.sn}',
+      token,
+      updateJson(activity, newPhotos: files.keys.toSet()),
+      files,
+    );
+    return _reportIn(json);
+  }
+
+  Map<String, dynamic> _reportIn(Map<String, dynamic> json) {
+    final report = json['report'];
+    if (report is! Map<String, dynamic>) throw _unexpected;
+    return report;
+  }
+
+  Future<Map<String, dynamic>> _sendReport(
+    String method,
+    String path,
+    String token,
+    Map<String, dynamic> report,
+    Map<String, File> photos,
+  ) =>
+      _api.send(path, (url) async {
+        final request = http.MultipartRequest(method, url)
+          ..headers.addAll(_headers(token))
+          ..fields['report'] = jsonEncode(report);
+        for (final MapEntry(key: name, value: file) in photos.entries) {
+          request.files.add(await http.MultipartFile.fromPath(
+              'photos', file.path,
+              filename: name));
+        }
+        return http.Response.fromStream(await _api.httpClient.send(request));
+      });
+
   /// Sends [activity] with its photos. [photoFile] gives the file of a photo
   /// name; photos whose file is gone are left out. Throws [ApiException].
   Future<UploadResult> submit(
@@ -358,61 +448,79 @@ class ActivityApi {
       for (final name in activity.allPhotos)
         if (photoFile(name).existsSync()) name: photoFile(name),
     };
-    final json = await _api.send(
+    final json = await _sendReport(
+      'POST',
       '/api/daily-work-reports',
-      (url) async {
-        final request = http.MultipartRequest('POST', url)
-          ..headers.addAll({
-            'Authorization': 'Bearer $token',
-            'Accept': 'application/json',
-          })
-          ..fields['report'] =
-              jsonEncode(uploadJson(activity, photos: files.keys.toSet()));
-        for (final MapEntry(key: name, value: file) in files.entries) {
-          request.files.add(
-              await http.MultipartFile.fromPath('photos', file.path, filename: name));
-        }
-        return http.Response.fromStream(await _api.httpClient.send(request));
-      },
+      token,
+      uploadJson(activity, photos: files.keys.toSet()),
+      files,
     );
-    final report = json['report'];
-    final sn = report is Map<String, dynamic> ? report['sn'] : null;
-    final receivedAt = report is Map<String, dynamic>
-        ? DateTime.tryParse('${report['receivedAt']}')
-        : null;
-    if (sn is! int || receivedAt == null) {
-      throw const ApiException(
-          ApiErrorKind.server, 'Unexpected reply from the server.');
-    }
-    final status = report is Map<String, dynamic> ? report['status'] : null;
+    final report = _reportIn(json);
+    final sn = report['sn'];
+    final receivedAt = DateTime.tryParse('${report['receivedAt']}');
+    if (sn is! int || receivedAt == null) throw _unexpected;
+    final status = report['status'];
+    final revision = report['revision'];
     return UploadResult(
       sn: sn,
       receivedAt: receivedAt,
       alreadyReceived: json['alreadyReceived'] == true,
       status: status is String ? status : null,
+      revision: revision is int ? revision : null,
+      approvalLog: ApprovalLogEntry.listFrom(report['approvalLog']),
     );
   }
 }
 
 /// The "report" field the server expects. Times are Malaysia time. Only the
 /// photo names in [photos] are listed (the ones whose file is sent).
-Map<String, dynamic> uploadJson(Activity a, {required Set<String> photos}) {
+Map<String, dynamic> uploadJson(Activity a, {required Set<String> photos}) => {
+      'clientId': a.id,
+      'date': isoDay(a.date),
+      'package': a.package,
+      'rmuCode': a.rmuCode,
+      'rmuName': a.rmuName,
+      'division': a.division,
+      'crewName': a.crewName.trim(),
+      ..._sectionsJson(a),
+      'beforePhotos': [
+        for (final n in a.beforePhotos) if (photos.contains(n)) n,
+      ],
+      'afterPhotos': [
+        for (final n in a.afterPhotos) if (photos.contains(n)) n,
+      ],
+      'createdAt': toMalaysiaIso(a.createdAt),
+      'submittedAt': toMalaysiaIso(a.submittedAt ?? a.updatedAt),
+    };
+
+/// The "report" field of an update to a returned report: its sections, all of
+/// them. The main details are locked, so they are not sent. The server keeps
+/// the photos listed by id; the ones in [newPhotos] are sent along.
+Map<String, dynamic> updateJson(Activity a, {required Set<String> newPhotos}) {
+  List<Map<String, dynamic>> photos(List<String> names) => [
+        for (final name in names)
+          if (a.photoIds[name] case final id?)
+            {'id': id}
+          else if (newPhotos.contains(name))
+            {'name': name},
+      ];
+  return {
+    'revision': a.revision ?? 1,
+    ..._sectionsJson(a),
+    'beforePhotos': photos(a.beforePhotos),
+    'afterPhotos': photos(a.afterPhotos),
+  };
+}
+
+/// What the worker filled in, except the photos.
+Map<String, dynamic> _sectionsJson(Activity a) {
   final location = a.location;
   return {
-    'clientId': a.id,
-    'date': isoDay(a.date),
-    'package': a.package,
-    'rmuCode': a.rmuCode,
-    'rmuName': a.rmuName,
-    'division': a.division,
-    'crewName': a.crewName.trim(),
     'generalRemarks': a.generalRemarks.trim(),
     'accomplishments': [for (final r in a.accomplishments) r.toJson()],
     'labour': [for (final r in a.labour) r.toJson()],
     'equipment': [for (final r in a.equipment) r.toJson()],
     'material': [for (final r in a.material) r.toJson()],
-    'beforePhotos': [for (final n in a.beforePhotos) if (photos.contains(n)) n],
-    'afterPhotos': [for (final n in a.afterPhotos) if (photos.contains(n)) n],
     'location': location == null
         ? null
         : {
@@ -422,21 +530,21 @@ Map<String, dynamic> uploadJson(Activity a, {required Set<String> photos}) {
             'source': location.source.name,
             'capturedAt': toMalaysiaIso(location.capturedAt),
           },
-    'createdAt': toMalaysiaIso(a.createdAt),
     'updatedAt': toMalaysiaIso(a.updatedAt),
-    'submittedAt': toMalaysiaIso(a.submittedAt ?? a.updatedAt),
   };
 }
 
 /// The phone's copy of a report read from the server (see
 /// [ActivityApi.getReport]), for a phone that doesn't have it, e.g. after
 /// the app was reinstalled. [beforePhotos] and [afterPhotos] are the names
-/// of its downloaded photos. Throws [FormatException] when a field is wrong.
+/// of its downloaded photos, and [photoIds] their ids on the server. Throws
+/// [FormatException] when a field is wrong.
 Activity activityFromServer(
   Map<String, dynamic> json, {
   required int userId,
   required List<String> beforePhotos,
   required List<String> afterPhotos,
+  Map<String, int> photoIds = const {},
 }) {
   T field<T>(Map<String, dynamic> map, String key) {
     final value = map[key];
@@ -462,10 +570,13 @@ Activity activityFromServer(
           if (row is Map<String, dynamic>) row
       ];
 
+  // The id the row got on the phone, so an update can say which row changed.
+  String rowId(Map<String, dynamic> row) => '${row['rowId'] ?? row['id']}';
+
   List<ResourceRow> resources(String key) => [
         for (final r in rows(key))
           ResourceRow(
-            id: '${r['id']}',
+            id: rowId(r),
             code: field<String>(r, 'code'),
             description: r['description'] as String? ?? '',
             quantity: number(r, 'quantity') ?? 0,
@@ -494,7 +605,7 @@ Activity activityFromServer(
     accomplishments: [
       for (final r in rows('accomplishments'))
         AccomplishmentRow(
-          id: '${r['id']}',
+          id: rowId(r),
           activityCode: field<String>(r, 'activityCode'),
           activityDescription: r['activityDescription'] as String? ?? '',
           routeNo: r['routeNo'] as String? ?? '',
@@ -530,5 +641,9 @@ Activity activityFromServer(
     uploadedAt: DateTime.tryParse(json['receivedAt'] as String? ?? '') ??
         submittedAt,
     approvalStatus: json['status'] is String ? json['status'] as String : null,
+    returned: json['returned'] == true,
+    revision: json['revision'] is int ? json['revision'] as int : null,
+    approvalLog: ApprovalLogEntry.listFrom(json['approvalLog']),
+    photoIds: photoIds,
   );
 }

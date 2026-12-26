@@ -343,6 +343,12 @@ class _ProfilePageState extends State<ProfilePage> {
         title: const Text('Drafts'),
         trailing: count(counts?.drafts),
       ),
+      if ((counts?.returned ?? 0) > 0)
+        ListTile(
+          leading: const Icon(Icons.assignment_return_outlined),
+          title: const Text('Returned to correct'),
+          trailing: count(counts?.returned),
+        ),
       ListTile(
         leading: uploader.busy && waiting > 0
             ? const SizedBox.square(
@@ -434,16 +440,22 @@ class _InfoRow extends StatelessWidget {
 
 /// How many of the user's activities on this phone are in each state.
 class _Counts {
-  const _Counts(
-      {required this.drafts, required this.waiting, required this.uploaded});
+  const _Counts({
+    required this.drafts,
+    required this.returned,
+    required this.waiting,
+    required this.uploaded,
+  });
 
   factory _Counts.of(List<Activity> all) => _Counts(
         drafts: all.where((a) => a.isDraft).length,
+        returned: all.where((a) => a.isReturned).length,
         waiting: all.where((a) => a.waitingToUpload).length,
-        uploaded: all.where((a) => a.isUploaded).length,
+        uploaded: all.where((a) => a.isUploaded && !a.isReturned).length,
       );
 
   final int drafts;
+  final int returned;
   final int waiting;
   final int uploaded;
 }

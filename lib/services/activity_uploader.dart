@@ -11,10 +11,13 @@ import 'photo_store.dart';
 /// - sends submitted activities, oldest first. They wait on the phone until
 ///   that works.
 /// - then fetches the user's reports the phone doesn't have (e.g. after the
-///   app was reinstalled), with their photos, and takes the approval status
-///   of the ones it has.
+///   app was reinstalled) and the ones that moved on since (approved,
+///   rejected or changed), with their photos.
 /// It runs when the app opens or comes back, after Submit, on pull to
 /// refresh and from "Upload now".
+///
+/// The changes to a rejected report are not queued: [sendBack] sends them
+/// while the worker waits.
 class ActivityUploader extends ChangeNotifier {
   ActivityUploader({
     required this.store,
@@ -61,6 +64,38 @@ class ActivityUploader extends ChangeNotifier {
     return _running = _run(userId).whenComplete(() => _running = null);
   }
 
+  /// Sends the worker's changes to a returned report, and takes the server's
+  /// copy. Returns false when the server's had moved on already, e.g. it was
+  /// sent back from another phone: nothing is sent then, and the phone has
+  /// the latest version. Throws [ApiException]; the changes stay on the
+  /// phone.
+  Future<bool> sendBack(Activity activity) async {
+    final token = this.token();
+    if (token == null) {
+      throw const ApiException(
+          ApiErrorKind.unauthorized, sessionExpiredMessage);
+    }
+    Map<String, dynamic> report;
+    var sent = true;
+    try {
+      try {
+        report = await api.update(token, activity, photoFile);
+      } on ApiException catch (e) {
+        if (e.statusCode != 409) rethrow;
+        sent = false;
+        report = await api.getReport(token, activity.sn!);
+      }
+    } on ApiException catch (e) {
+      if (e.kind != ApiErrorKind.unauthorized) rethrow;
+      await onUnauthorized(token);
+      throw const ApiException(
+          ApiErrorKind.unauthorized, sessionExpiredMessage);
+    }
+    await _replace(token, activity, report);
+    notifyListeners();
+    return sent;
+  }
+
   Future<void> _run(int userId) async {
     _busy = true;
     notifyListeners();
@@ -100,6 +135,10 @@ class ActivityUploader extends ChangeNotifier {
                   sn: result.sn,
                   uploadedAt: result.receivedAt,
                   approvalStatus: result.status,
+                  // Received earlier, it may have moved on since: then the
+                  // whole report is fetched after this.
+                  revision: result.revision == 1 ? 1 : null,
+                  approvalLog: result.revision == 1 ? result.approvalLog : null,
                   uploadError: null,
                 )
               : null,
@@ -137,9 +176,8 @@ class ActivityUploader extends ChangeNotifier {
     return null;
   }
 
-  /// Saves the user's server reports that are not on the phone, and updates
-  /// the approval status of the ones that are. Returns why it stopped, or
-  /// null.
+  /// Saves the user's server reports that are not on the phone, and the
+  /// server's copy of the ones that moved on. Returns why it stopped, or null.
   Future<String?> _fetchMissing(int userId) async {
     final token = this.token();
     if (token == null) return sessionExpiredMessage;
@@ -147,22 +185,28 @@ class ActivityUploader extends ChangeNotifier {
       final onPhone = {for (final a in await store.load(userId)) a.id: a};
       final mine = await api.listMine(token);
 
-      var statusChanged = false;
       for (final summary in mine) {
-        final status = summary.status;
         final activity = onPhone[summary.clientId];
-        if (status == null ||
-            activity == null ||
-            activity.approvalStatus == status) {
-          continue;
+        if (activity == null || !activity.isUploaded) continue;
+        final status = summary.status;
+        if ((summary.revision ?? 1) > (activity.revision ?? 1)) {
+          // Not only the status: a rejection leaves that as it was.
+          final report = await api.getReport(token, summary.id);
+          try {
+            await _replace(token, activity, report);
+          } on FormatException catch (e) {
+            debugPrint('Skipped server report ${summary.id}: $e');
+            continue;
+          }
+          notifyListeners();
+        } else if (status != null && activity.approvalStatus != status) {
+          await store.update(
+            activity.id,
+            (a) => a.isUploaded ? a.copyWith(approvalStatus: status) : null,
+          );
+          notifyListeners();
         }
-        await store.update(
-          activity.id,
-          (a) => a.isUploaded ? a.copyWith(approvalStatus: status) : null,
-        );
-        statusChanged = true;
       }
-      if (statusChanged) notifyListeners();
 
       final missing =
           mine.where((r) => !onPhone.containsKey(r.clientId)).toList();
@@ -192,14 +236,40 @@ class ActivityUploader extends ChangeNotifier {
     }
   }
 
+  /// Replaces the phone's copy [old] with [report], unless the phone has one
+  /// as new meanwhile. Photos no longer on the report are deleted.
+  Future<void> _replace(
+      String token, Activity old, Map<String, dynamic> report) async {
+    final (next, downloaded) =
+        await _withPhotos(token, old.userId, report, onPhone: old.photoIds);
+    Activity? replaced;
+    await store.update(old.id, (a) {
+      if (!a.isUploaded || (a.revision ?? 1) >= (next.revision ?? 1)) {
+        return null;
+      }
+      replaced = a;
+      return next.copyWith(lastSection: a.lastSection);
+    });
+    final kept = next.allPhotos.toSet();
+    await photos.delete(replaced == null
+        ? downloaded
+        : replaced!.allPhotos.where((name) => !kept.contains(name)));
+  }
+
   /// The phone's copy of [report], after downloading its photos. Returns it
   /// with the names of the photos downloaded now. On an error the photos
-  /// downloaded so far are deleted.
+  /// downloaded so far are deleted. [onPhone] gives the server ids of photos
+  /// the phone has already, by their name on the phone.
   Future<(Activity, List<String>)> _withPhotos(
-      String token, int userId, Map<String, dynamic> report) async {
+      String token, int userId, Map<String, dynamic> report,
+      {Map<String, int> onPhone = const {}}) async {
     final before = <String>[];
     final after = <String>[];
+    final photoIds = <String, int>{};
     final downloaded = <String>[];
+    final nameById = {
+      for (final MapEntry(key: name, value: id) in onPhone.entries) id: name,
+    };
     try {
       final list = report['photos'];
       for (final photo in list is List ? list : const []) {
@@ -209,12 +279,13 @@ class ActivityUploader extends ChangeNotifier {
         if (url is! String) continue;
         // Still on the phone from before (same name and size): no need to
         // download it again.
+        final local = nameById[photo['id']] ?? fileName;
         final String name;
-        if (fileName is String &&
-            PhotoStore.isSafeName(fileName) &&
-            photos.file(fileName).existsSync() &&
-            photos.file(fileName).lengthSync() == photo['sizeBytes']) {
-          name = fileName;
+        if (local is String &&
+            PhotoStore.isSafeName(local) &&
+            photos.file(local).existsSync() &&
+            photos.file(local).lengthSync() == photo['sizeBytes']) {
+          name = local;
         } else {
           final bytes = await api.downloadPhoto(token, url);
           name = await photos.saveBytes(bytes,
@@ -222,9 +293,13 @@ class ActivityUploader extends ChangeNotifier {
           downloaded.add(name);
         }
         (photo['kind'] == 'after' ? after : before).add(name);
+        if (photo['id'] case final int id) photoIds[name] = id;
       }
       final activity = activityFromServer(report,
-          userId: userId, beforePhotos: before, afterPhotos: after);
+          userId: userId,
+          beforePhotos: before,
+          afterPhotos: after,
+          photoIds: photoIds);
       return (activity, downloaded);
     } catch (_) {
       await photos.delete(downloaded);

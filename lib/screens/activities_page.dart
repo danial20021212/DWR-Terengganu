@@ -13,7 +13,8 @@ import '../utils/format.dart';
 import 'activity_details_page.dart';
 import 'activity_page.dart';
 
-/// The signed-in user's activities: drafts to continue, and submitted ones.
+/// The signed-in user's activities: drafts to continue, reports an approver
+/// returned to correct, and submitted ones.
 class ActivitiesPage extends StatefulWidget {
   const ActivitiesPage({
     super.key,
@@ -91,7 +92,7 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
     // A photo taken by another account is not given to this one.
     if (names.isEmpty || pending.userId != widget.user.id) return;
     final activity =
-        _all.where((a) => a.id == pending.activityId && a.isDraft).firstOrNull;
+        _all.where((a) => a.id == pending.activityId && a.canEdit).firstOrNull;
     if (activity == null) {
       await widget.photos.delete(names);
       return;
@@ -186,9 +187,12 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
   @override
   Widget build(BuildContext context) {
     final drafts = _all.where((a) => a.isDraft).toList();
-    final submitted = _all.where((a) => a.isSubmitted).toList();
+    final returned = _all.where((a) => a.isReturned).toList();
+    final submitted =
+        _all.where((a) => a.isSubmitted && !a.isReturned).toList();
+    final creates = widget.user.createsReports;
     return DefaultTabController(
-      length: 2,
+      length: 3,
       child: Scaffold(
         appBar: AppBar(
           title: Column(
@@ -205,17 +209,32 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
             ],
           ),
           bottom: TabBar(
+            // Three tabs with their counts need the room on a small phone.
+            labelPadding: const EdgeInsets.symmetric(horizontal: 4),
             tabs: [
               Tab(text: 'Drafts (${drafts.length})'),
+              Tab(
+                child: Text(
+                  'Returned (${returned.length})',
+                  style: returned.isEmpty
+                      ? null
+                      : TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                          fontWeight: FontWeight.bold,
+                        ),
+                ),
+              ),
               Tab(text: 'Submitted (${submitted.length})'),
             ],
           ),
         ),
-        floatingActionButton: FloatingActionButton.extended(
-          onPressed: _create,
-          icon: const Icon(Icons.add),
-          label: const Text('New activity'),
-        ),
+        floatingActionButton: creates
+            ? FloatingActionButton.extended(
+                onPressed: _create,
+                icon: const Icon(Icons.add),
+                label: const Text('New activity'),
+              )
+            : null,
         body: _loading
             ? const Center(child: CircularProgressIndicator())
             : TabBarView(
@@ -223,8 +242,17 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
                   _list(
                     drafts,
                     empty: 'No drafts.',
-                    hint: 'Tap New activity to start one. You can leave it '
-                        'at any time and continue here later.',
+                    hint: creates
+                        ? 'Tap New activity to start one. You can leave it '
+                            'at any time and continue here later.'
+                        : 'Site Workers create the reports. The ones waiting '
+                            'for you are in Approvals.',
+                  ),
+                  _list(
+                    returned,
+                    empty: 'Nothing to correct.',
+                    hint: 'Reports an approver rejected show here, with the '
+                        'reason. Correct them and send them back.',
                   ),
                   _list(
                     submitted,
@@ -414,6 +442,18 @@ class _ActivityCard extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                       ),
                     ],
+                    if (a.isReturned)
+                      if (a.lastRejection case final rejection?) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          '${rejection.name} (${rejection.role}): '
+                          '“${rejection.comment}”',
+                          style: theme.textTheme.bodyMedium
+                              ?.copyWith(color: theme.colorScheme.error),
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
                     const SizedBox(height: 8),
                     Row(
                       children: [

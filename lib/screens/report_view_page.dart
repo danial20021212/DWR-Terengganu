@@ -10,6 +10,7 @@ import '../services/photo_store.dart';
 import '../services/report_photo_cache.dart';
 import '../utils/format.dart';
 import '../widgets/activity_tabs.dart';
+import '../widgets/decision_dialog.dart';
 import 'activity_page.dart';
 
 /// Shown when the server refused the token.
@@ -17,9 +18,13 @@ const sessionExpiredForReports =
     'Your session has expired. Log out in Profile and sign in again to see '
     'the reports.';
 
-/// A report opened from the Package tab: read from the server and shown
-/// read only, like a submitted activity. It may be anyone's in the user's
-/// package. The report shows straight away; its photos download after it.
+/// A report opened from the Package or Approvals tab: read from the server
+/// and shown read only, like a submitted activity. It may be anyone's in the
+/// user's package. The report shows straight away; its photos download after
+/// it.
+///
+/// When the report waits for the user's approval, as the server says, Approve
+/// and Reject are at the bottom. They need internet, so a saved copy has none.
 ///
 /// Each report opened is saved on the phone with its photos, so it opens
 /// again offline, as it was then.
@@ -34,9 +39,14 @@ class ReportViewPage extends StatefulWidget {
     required this.photos,
     required this.photoCache,
     required this.cache,
+    this.onDecided,
   });
 
   final ReportSummary summary;
+
+  /// Called after the user approved or rejected it, or tried to and it had
+  /// already moved on.
+  final VoidCallback? onDecided;
 
   /// The signed-in user, to find their own photos on the phone.
   final int userId;
@@ -118,6 +128,10 @@ class _ReportViewPageState extends State<ReportViewPage>
   bool _downloading = false;
   String? _photoProblem;
 
+  /// The server says the user may approve or reject it now.
+  bool _canDecide = false;
+  bool _deciding = false;
+
   ReportSummary get _summary => widget.summary;
   int get _missingPhotos =>
       _serverPhotos.where((p) => !_files.containsKey(p.name)).length;
@@ -156,6 +170,8 @@ class _ReportViewPageState extends State<ReportViewPage>
         if (e.kind == ApiErrorKind.rejected) {
           // E.g. no longer one the user may see: the saved copy isn't shown.
           setState(() {
+            _activity = null;
+            _canDecide = false;
             _loading = false;
             _error = e.message;
           });
@@ -198,7 +214,9 @@ class _ReportViewPageState extends State<ReportViewPage>
       }
       setState(() {
         _serverPhotos = _ServerPhoto.listOf(report!);
-        _activity = activity;
+        // Photos downloaded before stay when it is loaded again.
+        _activity = _withShownPhotos(activity);
+        _canDecide = savedAt == null && report['canApprove'] == true;
         _loading = false;
         _savedAt = savedAt;
         _savedBecause = savedAt == null ? null : problem;
@@ -261,6 +279,76 @@ class _ReportViewPageState extends State<ReportViewPage>
     }
     if (mounted) setState(() => _downloading = false);
   }
+
+  Future<void> _decide({required bool approve}) async {
+    final activity = _activity;
+    final step = activity?.pendingWith;
+    if (activity == null || step == null || _deciding) return;
+    final comment = await showDecisionDialog(
+      context,
+      approve: approve,
+      step: step,
+      submittedBy: _summary.submittedByName,
+    );
+    if (comment == null || !mounted) return;
+    final token = widget.token();
+    if (token == null) {
+      await _showProblem(sessionExpiredForReports);
+      return;
+    }
+
+    setState(() => _deciding = true);
+    final Map<String, dynamic> report;
+    try {
+      report = await widget.api.decide(
+        token,
+        _summary.id,
+        approve: approve,
+        revision: activity.revision ?? 1,
+        comment: comment,
+      );
+    } on ApiException catch (e) {
+      final expired = e.kind == ApiErrorKind.unauthorized;
+      if (expired) await widget.onUnauthorized(token);
+      if (!mounted) return;
+      setState(() => _deciding = false);
+      await _showProblem(expired ? sessionExpiredForReports : e.message);
+      if (!mounted || e.kind != ApiErrorKind.rejected) return;
+      // Refused, e.g. because someone else decided meanwhile: show it as it
+      // is now, and the lists too.
+      widget.onDecided?.call();
+      await _load();
+      return;
+    }
+    unawaited(widget.cache
+        .saveReport(widget.userId, _summary.id, report, DateTime.now())
+        .catchError((Object e) => debugPrint('Could not save the report: $e')));
+    widget.onDecided?.call();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(approve
+            ? 'SN ${_summary.id} approved. Status: ${report['status']}.'
+            : 'SN ${_summary.id} rejected. It is back with '
+                '${_summary.submittedByName}.'),
+      ));
+    Navigator.pop(context);
+  }
+
+  Future<void> _showProblem(String message) => showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Not done'),
+          content: Text(message),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
 
   void _show(_ServerPhoto photo, File file) => setState(() {
         _files[photo.name] = file;
@@ -351,14 +439,18 @@ class _ReportViewPageState extends State<ReportViewPage>
           children: [
             const Text('Daily Work Report'),
             Text(
-              _savedAt == null
-                  ? 'SN ${_summary.id} · View only'
-                  : 'SN ${_summary.id} · View only · Saved copy',
+              _savedAt != null
+                  ? 'SN ${_summary.id} · View only · Saved copy'
+                  : _canDecide
+                      ? 'SN ${_summary.id} · Waiting for your approval'
+                      : 'SN ${_summary.id} · View only',
               style: theme.textTheme.bodySmall,
             ),
           ],
         ),
       ),
+      bottomNavigationBar:
+          activity != null && _canDecide ? _decisionBar(theme) : null,
       body: activity == null
           ? _placeholder(theme)
           : NestedScrollView(
@@ -402,6 +494,46 @@ class _ReportViewPageState extends State<ReportViewPage>
                 ],
               ),
             ),
+    );
+  }
+
+  Widget _decisionBar(ThemeData theme) {
+    final busy = _deciding || _loading;
+    return Material(
+      elevation: 8,
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: theme.colorScheme.error,
+                    side: BorderSide(color: theme.colorScheme.error),
+                  ),
+                  onPressed: busy ? null : () => _decide(approve: false),
+                  icon: const Icon(Icons.close),
+                  label: const Text('Reject'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: busy ? null : () => _decide(approve: true),
+                  icon: _deciding
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.check),
+                  label: const Text('Approve'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

@@ -4,9 +4,11 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../data/reference_data.dart';
 import '../models/activity.dart';
 import '../models/app_user.dart';
 import '../models/site_location.dart';
+import '../services/activity_api.dart';
 import '../services/activity_store.dart';
 import '../services/activity_uploader.dart';
 import '../services/location_service.dart';
@@ -19,7 +21,8 @@ import 'activity_details_page.dart';
 
 /// One activity: its main details on top, then a tab per section. Every
 /// change is saved on the phone straight away, so the worker can leave at
-/// any time and continue later.
+/// any time and continue later. A returned report is corrected the same way,
+/// except its main details, and then sent back.
 class ActivityPage extends StatefulWidget {
   const ActivityPage({
     super.key,
@@ -63,7 +66,10 @@ class _ActivityPageState extends State<ActivityPage>
   bool _preciseOff = false;
   int _locationRequest = 0; // Increased to ignore an old, unfinished request.
 
-  bool get _readOnly => _activity.isSubmitted;
+  /// The corrections are being sent; nothing can be changed meanwhile.
+  bool _sendingBack = false;
+
+  bool get _readOnly => !_activity.canEdit || _sendingBack;
   ActivitySection get _section => ActivitySection.values[_tabs.index];
   LocationService get _gps => widget.locationService;
 
@@ -107,6 +113,7 @@ class _ActivityPageState extends State<ActivityPage>
     if (saved == null || !mounted) return;
     if (saved.sn != _activity.sn ||
         saved.status != _activity.status ||
+        saved.revision != _activity.revision ||
         saved.approvalStatus != _activity.approvalStatus) {
       setState(() => _activity = saved.copyWith(lastSection: _section));
     }
@@ -358,7 +365,12 @@ class _ActivityPageState extends State<ActivityPage>
 
   Future<void> _deletePhoto(PhotoKind kind, String name) async {
     final ok = await _confirm(
-        'Delete photo?', 'The photo will be deleted from this phone.', 'Delete');
+        'Delete photo?',
+        _activity.isReturned
+            ? 'The photo will be deleted from this phone, and from the report '
+                'when you send it back.'
+            : 'The photo will be deleted from this phone.',
+        'Delete');
     if (!ok || !mounted) return;
     _update((a) =>
         a.withPhotos(kind, [...a.photos(kind)]..remove(name)));
@@ -524,7 +536,8 @@ class _ActivityPageState extends State<ActivityPage>
 
   Future<void> _submit() async {
     final ok = await _confirm('Submit for approval?',
-        'After submitting, this activity can no longer be edited.', 'Submit');
+        'After submitting, you can only edit it if an approver rejects it.',
+        'Submit');
     if (!ok || !mounted) return;
     _cancelLocationRequest();
     final now = DateTime.now();
@@ -539,6 +552,45 @@ class _ActivityPageState extends State<ActivityPage>
       ..hideCurrentSnackBar()
       ..showSnackBar(const SnackBar(
         content: Text('Submitted. Sending it to the server.'),
+      ));
+  }
+
+  /// Sends the corrections to a returned report. It needs internet: when it
+  /// fails, they stay on the phone to send again.
+  Future<void> _sendBack() async {
+    final step = _activity.pendingWith;
+    if (step == null || _sendingBack) return;
+    final ok = await _confirm(
+        'Send back for approval?',
+        'It goes to ${step.party} again. You can only edit it after that if '
+            'an approver rejects it.',
+        'Send back');
+    if (!ok || !mounted) return;
+    _cancelLocationRequest();
+    setState(() => _sendingBack = true);
+    String message;
+    try {
+      final sent = await widget.uploader.sendBack(_activity);
+      message = sent
+          ? 'Sent back. It is waiting for ${step.party}.'
+          : 'This report had already changed on the server. This is the '
+              'latest version.';
+      final saved = await widget.store.get(_activity.id);
+      if (!mounted) return;
+      if (saved != null) _activity = saved.copyWith(lastSection: _section);
+    } on ApiException catch (e) {
+      message = 'Not sent. ${e.message} Your corrections are saved on this '
+          'phone.';
+    } on FormatException catch (e) {
+      message = 'Sent, but the reply could not be read. ${e.message}';
+    }
+    if (!mounted) return;
+    setState(() => _sendingBack = false);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 6),
       ));
   }
 
@@ -560,10 +612,14 @@ class _ActivityPageState extends State<ActivityPage>
       ActivitySection.remarks => RemarksTab(
           text: a.generalRemarks,
           readOnly: _readOnly,
-          onSave: (text) => _apply(_activity.copyWith(
-            generalRemarks: text,
-            updatedAt: DateTime.now(),
-          )),
+          onSave: (text) {
+            // Typed just before it was sent: too late to change it.
+            if (_readOnly) return;
+            _apply(_activity.copyWith(
+              generalRemarks: text,
+              updatedAt: DateTime.now(),
+            ));
+          },
         ),
       ActivitySection.images => ImagesTab(
           activity: a,
@@ -585,6 +641,8 @@ class _ActivityPageState extends State<ActivityPage>
           uploading: widget.uploader.busy,
           uploadProblem: widget.uploader.problem,
           onUploadNow: _uploadNow,
+          onSendBack: _sendBack,
+          sendingBack: _sendingBack,
         ),
     };
   }
@@ -639,9 +697,16 @@ class _ActivityPageState extends State<ActivityPage>
             child: SafeArea(
               top: false,
               bottom: false,
-              child: ActivityDetailsCard(
-                activity: _activity,
-                onEdit: _readOnly ? null : _editDetails,
+              child: Column(
+                children: [
+                  if (_activity.isReturned)
+                    ReturnedNotice(activity: _activity),
+                  ActivityDetailsCard(
+                    activity: _activity,
+                    // Locked once submitted, also while it is returned.
+                    onEdit: _activity.isDraft ? _editDetails : null,
+                  ),
+                ],
               ),
             ),
           ),
@@ -840,16 +905,22 @@ class _StatusChip extends StatelessWidget {
     final (icon, label, color) = activity.isApprovalCompleted
             ? (Icons.verified, activity.approvalStatusLabel,
                 Colors.green.shade100)
-            : activity.isUploaded
-                ? (Icons.hourglass_top, activity.approvalStatusLabel,
-                    Colors.yellow.shade100)
-                : activity.waitingToUpload
-                    ? (Icons.cloud_upload, 'Waiting to upload',
-                        Colors.blue.shade100)
-                    : activity.uploadError != null
-                        ? (Icons.error_outline, 'Sent back',
-                            Colors.red.shade100)
-                        : (Icons.edit_note, 'Draft', Colors.orange.shade100);
+            : activity.isReturned
+                ? (Icons.assignment_return,
+                    // Short: a longer one doesn't fit next to the time.
+                    'Rejected · ${activity.approvalsDone}/${approvalLine.length}',
+                    Colors.red.shade100)
+                : activity.isUploaded
+                    ? (Icons.hourglass_top, activity.approvalStatusLabel,
+                        Colors.yellow.shade100)
+                    : activity.waitingToUpload
+                        ? (Icons.cloud_upload, 'Waiting to upload',
+                            Colors.blue.shade100)
+                        : activity.uploadError != null
+                            ? (Icons.error_outline, 'Sent back',
+                                Colors.red.shade100)
+                            : (Icons.edit_note, 'Draft',
+                                Colors.orange.shade100);
     return Chip(
       visualDensity: VisualDensity.compact,
       avatar: Icon(icon, size: 18),

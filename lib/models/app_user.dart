@@ -32,6 +32,19 @@ class AppUser {
   /// does (seesAllReports in the backend's users.js).
   bool get seesAllReports => userLevel == 'Admin' || userLevel == 'JKR';
 
+  /// Approves and rejects reports. Which ones, and at which step, is the
+  /// server's rule (dwrApproval.js in the backend).
+  bool get isApprover => const {
+        'Site Supervisor',
+        'Engineering Consultant',
+        'JKR',
+        'Admin',
+      }.contains(userLevel);
+
+  /// Only a Site Worker creates reports. A session saved before the app kept
+  /// the level may be one; the server has the last word either way.
+  bool get createsReports => userLevel == null || userLevel == 'Site Worker';
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'email': email,
